@@ -244,6 +244,7 @@ def collect_daily_status(day: Optional[str] = None, cfg: Optional[Config] = None
         err_st = _task_status("error.log", True, "今日无 ERROR")
 
     from tea.analysis import shadow_lab
+    from tea.reporting import alerts as alert_report
     tasks = [seed, winrate, review, watch, stderr_st, err_st]
     issues = [t for t in tasks if t.get("level") == "warn"]
     return {
@@ -256,6 +257,7 @@ def collect_daily_status(day: Optional[str] = None, cfg: Optional[Config] = None
         "alert_count": alert_n,
         "sample": sample_health_line(cfg),
         "quality": shadow_lab.quality_daily_lines(cfg, day),
+        "alerts": alert_report.daily_lines(day, cfg),
         "focus": daily_focus(cfg),
     }
 
@@ -351,6 +353,11 @@ def format_summary_text(status: dict, cfg: Optional[Config] = None) -> str:
     if quality:
         lines.extend(["", "—— 今日质量确认（档位+板块，只读）——"])
         lines.extend(f"  {x}" for x in quality)
+
+    alerts = status.get("alerts") or []
+    if alerts:
+        lines.extend(["", "—— 今日盘中提醒（买点+卖点，只读）——"])
+        lines.extend(f"  {x}" for x in alerts)
 
     focus = status.get("focus") or []
     if focus:

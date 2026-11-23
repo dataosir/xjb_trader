@@ -42,7 +42,7 @@
 | F16 | [盘中提醒](03-features/F16-watch-alert-notify.md) | 观察池买点 + 持仓止损/止盈每分钟扫描 + SMTP 邮件 | `watch-alert` |
 | F17 | [每周选股周报邮件](03-features/F17-weekly-email-summary.md) | 周五收盘后周报 SMTP | `weekly-email` |
 | F18 | [观察池即时 Push](03-features/F18-push-notify.md) | macOS 弹窗 + Bark iPhone Push | `setup-notify` / `watch-alert` |
-| F19 | [菜单栏卖点提醒](03-features/F19-menubar-alerts.md) | macOS 菜单栏常驻卖点计数 + 明细 + 已读 | `menubar` / `alert-feed` |
+| F19 | [菜单栏盘中提醒](03-features/F19-menubar-alerts.md) | macOS 菜单栏常驻买点/卖点计数 + 分节明细 + 已读 | `menubar` / `alert-feed` |
 
 **迭代约定**：改某能力时，PR / CHANGELOG 注明功能号（如「改 F03」），并同步对应 PRD 的「已知缺口」与验收标准。
 

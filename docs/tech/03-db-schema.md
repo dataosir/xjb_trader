@@ -25,6 +25,9 @@
 | `data/watch_pool.json` | 观察池 | `portfolio/watch_pool.py` | F10 |
 | `data/watch_alert_state.json` | 观察池买点提醒去重（按日/code/条件） | `portfolio/watch_pool.py` + `core/notify.py` | F16 |
 | `data/position_alert_state.json` | 持仓卖点提醒去重（按日/code/止损或止盈） | `portfolio/position_alert.py` + `core/notify.py` | F16 |
+| `data/alert_feed.json` | 菜单栏盘中提醒（买卖合并，schema=2，含 active/回稳标记） | `portfolio/alert_feed.py` + `runtime/runner.py` | F19 |
+| `data/alert_feed_ack.json` | 菜单栏已读集合（按日 + `date\|code\|condition` key） | `portfolio/alert_feed.py` | F19 |
+| `data/alert_history.json` | 买卖点按日快照（`schema=1`，`days[date].items`，默认留 90 天；日报/周报/SEED 报告引用） | `portfolio/alert_feed.py` + `reporting/alerts.py` | F19 |
 | `data/weekly_email_state.json` | 周报邮件去重（按 ISO 周） | `reporting/weekly.py` + `core/notify.py` | F17 |
 | `data/trades.json` | 交易流水 | `portfolio/trades.py` | F09/F12 |
 | `data/seed_records.jsonl` | 种子样本 + T+n 回填 | `analysis/followthrough.py` | F11 |

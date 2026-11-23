@@ -125,6 +125,7 @@ HIDDEN = [
     "tea.portfolio.watch_pool",
     # 报告
     "tea.reporting",
+    "tea.reporting.alerts",
     "tea.reporting.report",
     "tea.reporting.retrospective",
     "tea.reporting.seed_trace",

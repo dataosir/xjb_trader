@@ -900,7 +900,8 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
                 force: bool = False) -> dict:
     """盘中扫描观察池买点 + 持仓卖点，满足条件则发提醒（不自动下单/平仓）。
 
-    守卫：交易日 + 盘中 + alert.enabled + 通知通道就绪；观察池与持仓都空则不打行情。
+    守卫：交易日 + 盘中 + alert.enabled；通知通道不可用时仍扫描并写菜单栏
+    feed，只是不发邮件/Bark。观察池与持仓都空则不打行情。
     """
     cfg = cfg or load_config()
     io = io or IO()
@@ -930,16 +931,25 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
         out["skip"] = "off_session"
         return out
 
-    if not force and not notify.alert_notify_ready(cfg):
-        log.info("tea.alert skip: notify_not_configured channels=%s",
+    channels_ready = True if force else notify.alert_notify_ready(cfg)
+    if not channels_ready:
+        log.info("tea.alert notify not configured; feed only channels=%s",
                  notify.active_channels(cfg))
-        out["skip"] = "notify_not_configured"
-        return out
 
     active = watch_pool.active_items(cfg)
     positions_enabled = bool(cfg.get("alert.position_exit_enabled", True))
     held = portfolio.positions(cfg) if positions_enabled else []
     if not active and not held:
+        try:
+            today_feed = alert_feed.load_feed(cfg)
+            stale = (str(today_feed.get("date") or "") == today
+                     and any(i.get("active", True)
+                             for i in today_feed.get("items") or []))
+            if stale:
+                feed = alert_feed.update(cfg, [], scan={}, buy_candidates=[])
+                out["feed_items"] = len(feed.get("items") or [])
+        except Exception as exc:
+            log.error("tea.alert feed stale update failed: %s", exc)
         log.info("tea.alert skip: empty_watch_and_positions")
         out["skip"] = "empty_watch_and_positions"
         return out
@@ -990,17 +1000,34 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
                 continue
             pos_to_send.append(cand)
 
-    # 菜单栏卖点提醒：落盘与发信成败无关。邮件漏收/弹窗被忽略时，菜单栏仍能回看。
-    if held:
-        try:
-            feed = alert_feed.update(cfg, pos_scan.get("candidates") or [], scan=pos_scan)
-            out["feed_items"] = len(feed.get("items") or [])
-        except Exception as exc:
-            log.error("tea.alert feed write failed: %s", exc)
+    # 菜单栏盘中提醒：买卖一次合并落盘，与发信成败无关。邮件漏收/弹窗被忽略时，
+    # 菜单栏仍能回看；买点开关只影响 feed，不影响观察池扫描与发信。
+    include_buy = bool(cfg.get("alert.feed_include_buy", True))
+    feed_sell = pos_scan.get("candidates") or []
+    feed_buy = (scan.get("candidates") or []) if (active and include_buy) else []
+    try:
+        feed = alert_feed.update(
+            cfg, feed_sell, scan=pos_scan if held else scan,
+            buy_candidates=feed_buy, buy_scan=scan if active else None)
+        feed_items = feed.get("items") or []
+        out["feed_items"] = len(feed_items)
+        out["feed_counts"] = {
+            "sell": sum(1 for r in feed_items
+                        if r.get("kind") == alert_feed.KIND_SELL),
+            "buy": sum(1 for r in feed_items
+                       if r.get("kind") == alert_feed.KIND_BUY),
+        }
+    except Exception as exc:
+        log.error("tea.alert feed write failed: %s", exc)
+
+    pending_send = len(watch_to_send) + len(pos_to_send)
+    if pending_send and not channels_ready:
+        out["notify_skipped"] = pending_send
+        log.info("tea.alert notify skipped feed_only n=%d", pending_send)
 
     # 一轮扫描只发一封信：买点/卖点合并摘要，减少 163/QQ 判定刷屏的概率；
     # 成功后再逐条写去重 state，失败则一条都不写，下一分钟整封重试。
-    if watch_to_send or pos_to_send:
+    if channels_ready and pending_send:
         total = len(watch_to_send) + len(pos_to_send)
         res = notify.send_alert(cfg, subject=_alert_digest_subject(watch_to_send, pos_to_send),
                                 body=_alert_digest_body(watch_to_send, pos_to_send))

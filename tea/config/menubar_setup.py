@@ -1,4 +1,4 @@
-"""macOS 菜单栏卖点提醒安装器（F19）。
+"""macOS 菜单栏盘中提醒安装器（F19）：持仓卖点 + 观察池买点。
 
 把 ``packaging/menubar/TeaAlertBar.swift`` 编译成 ``~/Applications/TEAAlerts.app``，
 并注册 ``com.tea.alertbar`` LaunchAgent（RunAtLoad + KeepAlive）实现登录常驻。
@@ -104,7 +104,7 @@ def build(cfg: Config, io) -> Path:
 
     _atomic_plist(app / "Contents" / "Info.plist", {
         "CFBundleName": APP_NAME,
-        "CFBundleDisplayName": "TEA 卖点提醒",
+        "CFBundleDisplayName": "TEA 盘中提醒",
         "CFBundleIdentifier": BUNDLE_ID,
         "CFBundleExecutable": APP_NAME,
         "CFBundlePackageType": "APPL",
@@ -159,7 +159,7 @@ def _agent_loaded() -> bool:
 
 def install(cfg: Config, io) -> int:
     if sys.platform != "darwin":
-        io.say("  ! 菜单栏卖点提醒仅支持 macOS")
+        io.say("  ! 菜单栏盘中提醒仅支持 macOS")
         return 1
     try:
         app = build(cfg, io)
@@ -177,14 +177,14 @@ def install(cfg: Config, io) -> int:
     io.say(f"  ✓ 菜单栏 App：{app}")
     io.say(f"  ✓ 登录自动启动：{plist}")
     io.say(f"  提醒数据：{alert_feed.feed_path(cfg)}")
-    io.say("  验证：tea alert-feed --test　（菜单栏出现红色计数即生效）")
+    io.say("  验证：tea alert-feed --test　或 --test-buy（菜单栏出现红色计数即生效）")
     io.say("  已读：菜单里点「标记已读」，或 tea alert-feed --ack-all")
     return 0
 
 
 def uninstall(cfg: Config, io) -> int:
     if sys.platform != "darwin":
-        io.say("  ! 菜单栏卖点提醒仅支持 macOS")
+        io.say("  ! 菜单栏盘中提醒仅支持 macOS")
         return 1
     _bootout()
     plist = agent_path()
@@ -202,13 +202,18 @@ def status(cfg: Config, io) -> int:
     src = source_path()
     plist = agent_path()
     feed = alert_feed.load_feed(cfg)
-    items = feed.get("items") or []
+    items = alert_feed.visible_items(feed, cfg)
+    history = alert_feed.acked_items(feed, cfg)
+    sells = sum(1 for i in items if i.get("kind") == alert_feed.KIND_SELL)
+    buys = sum(1 for i in items if i.get("kind") == alert_feed.KIND_BUY)
     io.say(f"  平台：{sys.platform}")
     io.say(f"  App：{'已安装' if binary_path().exists() else '未安装'}　{app}")
     io.say(f"  源码：{'就绪' if src.is_file() else '缺失'}　{src}")
     io.say(f"  swiftc：{find_swiftc() or '缺失（xcode-select --install）'}")
     io.say(f"  LaunchAgent：{'已加载' if _agent_loaded() else '未加载'}　{plist}")
-    io.say(f"  待读卖点：{len(items)} 条　最后扫描 {feed.get('scan_at') or '—'}")
+    io.say(f"  待读提醒：{len(items)} 条（卖点 {sells} / 买点 {buys}）"
+           f"　最后扫描 {feed.get('scan_at') or '—'}")
+    io.say(f"  今日已读：{len(history)} 条（菜单「历史记录」可回看）")
     io.say(f"  数据：{alert_feed.feed_path(cfg)}")
     return 0
 

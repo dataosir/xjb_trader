@@ -1,4 +1,4 @@
-"""菜单栏卖点提醒 feed selftest（F19）。"""
+"""菜单栏盘中提醒 feed selftest（F19）：卖点 + 买点。"""
 from __future__ import annotations
 
 import datetime as _dt
@@ -39,21 +39,56 @@ def _cand(code: str = "600200", name: str = "测试卖点", price: float = 9.5) 
     }
 
 
+def _buy_cand(code: str = "600300", name: str = "测试买点",
+              price: float = 10.2) -> dict:
+    return {
+        "code": code,
+        "name": name,
+        "track": "near_miss",
+        "price": price,
+        "intraday": 0.3,
+        "order_price": 10.0,
+        "order_basis": "纪律回踩 2%",
+        "stop": 9.6,
+        "target": 11.0,
+        "tp_pct": 10.0,
+        "levels": {"sl_pct": 4.0, "tp_pct": 10.0},
+        "verdict": "PASS",
+        "total_score": 82,
+        "pass_threshold": 70,
+        "pullback": {"drop": -3.2, "days": 2},
+        "body": "回踩就绪，请手动复核；引擎不自动下单。",
+    }
+
+
+def _scan(now: _dt.datetime) -> dict:
+    return {"at": now.strftime("%Y-%m-%d %H:%M"), "scanned": 2,
+            "errors": [], "missing_levels": []}
+
+
+def _buy_scan(now: _dt.datetime, condition: str = af.CONDITION_PULLBACK) -> dict:
+    return {"condition": condition, **_scan(now)}
+
+
+def _by_kind(items: list, kind: str) -> list:
+    return [r for r in items if r.get("kind") == kind]
+
+
 def check_alert_feed(t: Suite, cfg: Config) -> None:
-    """同日合并 / 回稳保留 / 已读过滤 / 跨日清理。"""
-    t.head("菜单栏 · 卖点提醒 feed")
+    """买卖共存 / 各自失效 / 已读过滤 / 跨日清理 / 安装自检。"""
+    t.head("菜单栏 · 盘中提醒 feed（买点+卖点）")
     for path in (af.feed_path(cfg), af.ack_path(cfg)):
         if os.path.exists(path):
             os.remove(path)
 
     now = utils.now()
-    scan = {"at": now.strftime("%Y-%m-%d %H:%M"), "scanned": 2,
-            "errors": [], "missing_levels": []}
+    scan = _scan(now)
     feed = af.update(cfg, [_cand()], scan=scan, now=now)
     t.eq("首次写入 1 条", len(feed.get("items") or []), 1)
     rec = feed["items"][0]
     t.ok("含代码与条件", rec.get("code") == "600200"
          and rec.get("condition") == af.CONDITION_STOP)
+    t.eq("卖点 kind", rec.get("kind"), af.KIND_SELL)
     t.eq("seen_count 从 1 开始", rec.get("seen_count"), 1)
     first_seen = rec.get("first_seen")
 
@@ -71,24 +106,123 @@ def check_alert_feed(t: Suite, cfg: Config) -> None:
     t.eq("回稳后保留当天记录", len(feed3.get("items") or []), 1)
     t.ok("回稳标记非活跃", feed3["items"][0].get("active") is False)
 
-    res = af.ack(cfg, codes=["600200"], now=later)
-    t.eq("标记已读 1 条", res.get("acked"), 1)
-    t.eq("已读后 feed 清空", len(af.load_feed(cfg).get("items") or []), 0)
-    feed4 = af.update(cfg, [_cand()], scan=scan, now=later)
-    t.eq("已读后同日不再出现", len(feed4.get("items") or []), 0)
+    # ---- 买点写入：卖点维持回稳，买点带独立 key/标签/挂单字段
+    feed_buy = af.update(cfg, [], scan=scan, now=later,
+                         buy_candidates=[_buy_cand()],
+                         buy_scan=_buy_scan(later))
+    items = feed_buy.get("items") or []
+    t.eq("买点写入后共 2 条", len(items), 2)
+    buy = _by_kind(items, af.KIND_BUY)[0]
+    t.eq("买点 key 含条件", buy.get("key"),
+         f"{utils.today_str(later.date())}|600300|{af.CONDITION_PULLBACK}")
+    t.eq("买点标签", buy.get("condition_label"), "回踩就绪")
+    t.eq("买点挂单价", buy.get("order_price"), 10.0)
+    t.ok("买点活跃", buy.get("active") is True)
+    sell = [r for r in items if r.get("code") == "600200"][0]
+    t.ok("卖点仍保留为回稳", sell.get("active") is False)
 
+    # ---- 只刷新卖点：买点状态与计数不受影响
+    later2 = later + _dt.timedelta(minutes=1)
+    feed_only_sell = af.update(cfg, [_cand(price=9.2)], scan=scan, now=later2)
+    buy2 = _by_kind(feed_only_sell.get("items") or [], af.KIND_BUY)[0]
+    t.ok("买点不被卖点刷新置 inactive", buy2.get("active") is True)
+    t.eq("买点 seen_count 不变", buy2.get("seen_count"), 1)
+
+    # ---- 买卖同时刷新：seen_count 各自累加
+    feed_both = af.update(cfg, [_cand(price=9.2)], scan=scan, now=later2,
+                          buy_candidates=[_buy_cand(price=10.1)],
+                          buy_scan=_buy_scan(later2))
+    buy3 = _by_kind(feed_both.get("items") or [], af.KIND_BUY)[0]
+    sell3 = [r for r in feed_both.get("items") or []
+             if r.get("code") == "600200"][0]
+    t.eq("买点 seen_count 独立累加", buy3.get("seen_count"), 2)
+    t.eq("卖点 seen_count 累加", sell3.get("seen_count"), 4)
+    t.eq("买点现价刷新", buy3.get("price"), 10.1)
+
+    # ---- 关闭买点（传空列表）→ 买点转回稳，卖点继续刷新
+    feed_off = af.update(cfg, [_cand(price=9.2)], scan=scan, now=later2,
+                         buy_candidates=[], buy_scan=_buy_scan(later2))
+    buy4 = _by_kind(feed_off.get("items") or [], af.KIND_BUY)[0]
+    t.ok("关闭买点后转回稳", buy4.get("active") is False)
+
+    # ---- 预审模式：候选无 condition 时从 scan 注入并映射标签
+    feed_pf = af.update(cfg, [], scan=scan, now=later2,
+                        buy_candidates=[_buy_cand(code="600301")],
+                        buy_scan=_buy_scan(later2, af.CONDITION_PREFLIGHT))
+    pf = [r for r in feed_pf.get("items") or [] if r.get("code") == "600301"][0]
+    t.eq("预审条件注入", pf.get("condition"), af.CONDITION_PREFLIGHT)
+    t.eq("预审标签", pf.get("condition_label"), "预审通过")
+
+    # ---- 已读过滤：CLI 格式化不再显示已读条目
+    for path in (af.feed_path(cfg), af.ack_path(cfg)):
+        if os.path.exists(path):
+            os.remove(path)
+    now3 = later2 + _dt.timedelta(minutes=1)
+    af.update(cfg, [_cand()], scan=_scan(now3), now=now3,
+              buy_candidates=[_buy_cand()], buy_scan=_buy_scan(now3))
+    text = af.format_feed(cfg=cfg)
+    t.ok("格式化含买卖分节", "卖点" in text and "买点" in text)
+    t.ok("格式化含两类代码", "600200" in text and "600300" in text)
+    af.ack(cfg, codes=["600300"], now=now3)
+    text2 = af.format_feed(cfg=cfg)
+    t.ok("已读买点不再显示", "600300" not in text2)
+    t.ok("未读卖点仍显示", "600200" in text2)
+    t.eq("可见条目过滤已读", len(af.visible_items(cfg=cfg)), 1)
+    history = af.acked_items(cfg=cfg)
+    t.eq("历史记录只含已读", len(history), 1)
+    t.ok("历史记录保留买点数据",
+         history[0].get("code") == "600300"
+         and history[0].get("kind") == af.KIND_BUY
+         and history[0].get("order_price") == 10.0)
+    history_text = af.format_history(cfg=cfg)
+    t.ok("历史格式化含已读买点",
+         "600300" in history_text and "600200" not in history_text)
+
+    # ---- 已读后持续满足不重复提醒；回稳后再次触发才视为新一波
+    still = af.update(cfg, [_cand()], scan=_scan(now3), now=now3,
+                      buy_candidates=[_buy_cand()], buy_scan=_buy_scan(now3))
+    t.eq("持续满足不因已读重现", len(af.visible_items(still, cfg)), 1)
+    af.update(cfg, [], scan=_scan(now3), now=now3,
+              buy_candidates=[], buy_scan=_buy_scan(now3))
+    reopened = af.update(cfg, [_cand()], scan=_scan(now3), now=now3,
+                         buy_candidates=[_buy_cand()], buy_scan=_buy_scan(now3))
+    t.eq("新一波触发重新可见", len(af.visible_items(reopened, cfg)), 2)
+    t.ok("新一波清除 acked 标记",
+         all(not r.get("acked") for r in af.visible_items(reopened, cfg)))
+    t.eq("新一波后历史记录清空", len(af.acked_items(reopened, cfg)), 0)
+
+    # ---- 跨日：两类旧条目一并清理
     stale = {"schema": af.SCHEMA, "date": "2020-01-01",
-             "items": [{"key": "2020-01-01|600200|stop_loss", "date": "2020-01-01"}]}
+             "items": [{"key": "2020-01-01|600200|stop_loss", "date": "2020-01-01"},
+                       {"key": "2020-01-01|600300|pullback_ready",
+                        "date": "2020-01-01"}]}
     utils.write_json(af.feed_path(cfg), stale)
     if os.path.exists(af.ack_path(cfg)):
         os.remove(af.ack_path(cfg))
-    feed5 = af.update(cfg, [_cand(code="600201")], scan=scan, now=later)
-    t.eq("跨日只留当日", len(feed5.get("items") or []), 1)
-    t.eq("旧条目已清理", feed5["items"][0].get("code"), "600201")
+    feed5 = af.update(cfg, [_cand(code="600201")], scan=scan, now=now3,
+                      buy_candidates=[_buy_cand(code="600302")],
+                      buy_scan=_buy_scan(now3))
+    t.eq("跨日只留当日", len(feed5.get("items") or []), 2)
+    t.ok("旧卖点已清理", all(r.get("code") != "600200"
+                          for r in feed5.get("items") or []))
+    t.ok("旧买点已清理", all(r.get("code") != "600300"
+                          for r in feed5.get("items") or []))
 
-    test_feed = af.update_test(cfg, now=later)
-    t.ok("测试提醒可写入", any(i.get("test") for i in test_feed.get("items") or []))
-    t.ok("终端格式化含测试代码", "000000" in af.format_feed(test_feed))
+    # ---- 安装自检：买/卖测试条目可共存
+    test_buy = af.update_test(cfg, now=now3, kind=af.KIND_BUY)
+    t.ok("测试买点可写入", any(i.get("test") and i.get("kind") == af.KIND_BUY
+                            for i in test_buy.get("items") or []))
+    test_both = af.update_test(cfg, now=now3)
+    t.eq("买卖测试项共存",
+         len([i for i in test_both.get("items") or [] if i.get("test")]), 2)
+    t.ok("终端格式化含测试代码", "000000" in af.format_feed(cfg=cfg))
 
-    af.ack(cfg, all_items=True, now=later)
-    t.eq("全部已读后清空", len(af.load_feed(cfg).get("items") or []), 0)
+    af.ack(cfg, all_items=True, now=now3)
+    t.eq("全部已读后无可见条目", len(af.visible_items(cfg=cfg)), 0)
+    t.ok("当日记账仍保留已读占位",
+         len(af.load_feed(cfg).get("items") or []) > 0)
+    final_history = af.acked_items(cfg=cfg)
+    t.eq("全部已读进入历史记录",
+         len(final_history), len(af.load_feed(cfg).get("items") or []))
+    t.ok("历史记录含测试买卖点",
+         sum(1 for r in final_history if r.get("test")) == 2)

@@ -1,6 +1,7 @@
 """周报与邮件 selftest 用例。"""
 from __future__ import annotations
 
+import datetime as _dt
 from typing import TYPE_CHECKING
 
 from tea.analysis import followthrough as ft_mod
@@ -62,6 +63,90 @@ def check_email_digest(t: Suite, cfg: Config) -> None:
     t.ok("include_full_report 附完整段", "======== 完整周报 ========" in full)
     t.ok("完整段含纪律自查", "纪律自查" in full)
     cfg.set("weekly_email.include_full_report", False)
+
+
+def check_alert_reports(t: Suite, cfg: Config) -> None:
+    """买卖点按日快照 → 日报 / 周报 / SEED 报告与种子邮件。"""
+    from tea.portfolio import alert_feed as af
+    from tea.reporting import alerts as alert_report
+    from tea.reporting import ops_summary as ops_mod
+    from tea.reporting import weekly as weekly_mod
+    from tea.screening import screener as screener_mod
+    from tea.screening import seed_report
+
+    t.head("报告 · 买卖点提醒汇总")
+
+    day = "2026-09-10"
+    now = _dt.datetime(2026, 9, 10, 14, 30)
+    scan = {"at": "2026-09-10 14:30", "scanned": 2,
+            "errors": [], "missing_levels": []}
+    sell = {
+        "code": "600901", "name": "日报卖点", "condition": af.CONDITION_STOP,
+        "entry": 10.0, "price": 9.5, "chg_pct": -5.0, "shares": 1000,
+        "pnl": -500.0, "pnl_pct": -5.0, "r_multiple": -1.0,
+        "stop": 9.6, "target": 11.0,
+        "stop_basis": "持仓止损", "target_basis": "持仓止盈",
+    }
+    buy = {
+        "code": "600902", "name": "日报买点", "track": "near_miss",
+        "price": 10.2, "intraday": 0.3, "order_price": 10.0,
+        "order_basis": "纪律回踩 2%", "stop": 9.6, "target": 11.0,
+        "levels": {"sl_pct": 4.0, "tp_pct": 10.0},
+        "verdict": "PASS", "total_score": 82, "pass_threshold": 70,
+        "pullback": {"drop": -3.2, "days": 2},
+    }
+    af.update(cfg, [sell], scan=scan, now=now,
+              buy_candidates=[buy], buy_scan={**scan, "condition": af.CONDITION_PULLBACK})
+
+    hist = af.load_history(cfg)
+    t.ok("买卖点按日快照落盘",
+         day in hist["days"] and len(hist["days"][day].get("items") or []) == 2)
+    t.eq("当日记录读取", len(af.day_records(day, cfg)), 2)
+    t.eq("区间记录读取", len(af.range_records(day, day, cfg)), 2)
+
+    af.update_test(cfg, now=now, kind=af.KIND_BUY)
+    data = alert_report.daily(day, cfg)
+    t.eq("日报计数", (data["n"], data["sell_n"], data["buy_n"]), (2, 1, 1))
+    t.ok("安装自检提醒不进报表",
+         all(r.get("code") != "000000" for r in data["records"]))
+    t.ok("日报条件分布", "止损触发" in data["conditions"]
+         and "回踩就绪" in data["conditions"])
+    daily = "\n".join(alert_report.daily_lines(day, cfg))
+    t.ok("日报含买卖明细", "600901" in daily and "600902" in daily
+         and "卖点" in daily and "买点" in daily)
+
+    weekly = alert_report.weekly(day, day, cfg)
+    weekly_md = "\n".join(alert_report.weekly_markdown(weekly, cfg))
+    t.ok("周报 Markdown 含买卖点", "盘中买卖点提醒" in weekly_md
+         and "600901" in weekly_md and "600902" in weekly_md)
+    weekly_mail = "\n".join(alert_report.weekly_email_lines(weekly, cfg))
+    t.ok("周报邮件段含买卖点", "本周买卖点提醒" in weekly_mail
+         and "600901" in weekly_mail)
+
+    ops = ops_mod.collect_daily_status(day, cfg, stderr_res={})
+    ops_body = ops_mod.format_summary_text(ops, cfg)
+    t.ok("日终摘要含盘中提醒", "今日盘中提醒" in ops_body
+         and "600901" in ops_body and "600902" in ops_body)
+
+    wk = {"since": day, "until": day, "days": [day], "empty_days": 0,
+          "forced_n": 0, "range": {}, "week_perf": {}, "week_trades": [],
+          "watch_items": [], "decisions": {}, "t3_attribution": {},
+          "mode_channels": {}, "alerts": weekly}
+    full = weekly_mod.render_md(wk, cfg)
+    t.ok("完整周报含买卖点", "盘中买卖点提醒" in full and "600901" in full)
+    mail = weekly_mod.email_body(wk, cfg)
+    t.ok("周报邮件正文含买卖点", "本周买卖点提醒" in mail and "600902" in mail)
+
+    result = {"at": "2026-09-10 14:30", "verdict": screener_mod.VERDICT_EMPTY,
+              "sentiment": None, "tier": "严格", "candidates_n": 0,
+              "veto_passed_n": 0, "buyable": [], "watch": [],
+              "near_miss": [], "eve": [], "candidates": [], "sectors": []}
+    seed_md = seed_report.render_md(result, cfg)
+    t.ok("SEED 文档含盘中提醒", "今日盘中提醒" in seed_md
+         and "600901" in seed_md and "600902" in seed_md)
+    seed_mail = seed_report.format_seed_email_digest(result, cfg)
+    t.ok("种子邮件含盘中提醒", "盘中提醒（截至本次扫描）" in seed_mail
+         and "600901" in seed_mail)
 
 
 def check_quality_reports(t: Suite, cfg: Config) -> None:

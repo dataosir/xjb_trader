@@ -70,9 +70,11 @@ DEFAULTS: Dict[str, Any] = {
         "shadow_pool_file": "shadow_pool.json",
         "watch_alert_state_file": "watch_alert_state.json",
         "position_alert_state_file": "position_alert_state.json",
-        # 菜单栏卖点提醒：盘中扫描结果 + 已读集合（F19，macOS 菜单栏 App 读取）
+        # 菜单栏盘中提醒：买卖扫描结果 + 已读集合（F19，macOS 菜单栏 App 读取）
         "alert_feed_file": "alert_feed.json",
         "alert_feed_ack_file": "alert_feed_ack.json",
+        # 按日快照，供日报/周报/种子报告引用（菜单栏历史仍只看当天 feed）
+        "alert_history_file": "alert_history.json",
         "weekly_email_state_file": "weekly_email_state.json",
         "winrate_email_state_file": "winrate_email_state.json",
         "seed_email_state_file": "seed_email_state.json",
@@ -780,6 +782,11 @@ DEFAULTS: Dict[str, Any] = {
         "position_target_realert_min": 0,
         # 空列表 = 自动推断：各 notify.* 通道 enabled 且配置齐全即参与
         "channels": [],
+        # 菜单栏 feed 是否包含观察池买点；只影响菜单栏，不影响扫描与发信
+        "feed_include_buy": True,
+        # 买卖点报表留存（日报/周报/种子报告共用）；菜单栏历史仍只看当天
+        "report_history_days": 90,
+        "report_max_items": 12,
     },
     "notify": {
         "email": {

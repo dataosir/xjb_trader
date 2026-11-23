@@ -13,6 +13,7 @@ from tea.analysis import followthrough, shadow_lab, stats
 from tea.config.config_store import Config, load_config
 from tea.core import notify, utils
 from tea.portfolio import accumulator, trades as trades_mod, watch_pool
+from tea.reporting import alerts as alert_report
 
 
 def collect(days: int = 7, cfg: Optional[Config] = None) -> Dict[str, Any]:
@@ -21,6 +22,8 @@ def collect(days: int = 7, cfg: Optional[Config] = None) -> Dict[str, Any]:
     rd = accumulator.range_digest(days, cfg)
     ds = rd.get("days") or []
     since = ds[0] if ds else utils.today_str()
+    # 提醒只依赖 alert_history/实时 feed，扫描记录缺失时也要汇总到今天。
+    alerts_until = max(ds[-1] if ds else utils.today_str(), utils.today_str())
 
     week_trades = [t for t in trades_mod.effective_trades(cfg)
                    if (t.get("closed_date") or "") >= since]
@@ -46,6 +49,7 @@ def collect(days: int = 7, cfg: Optional[Config] = None) -> Dict[str, Any]:
         "data_health": followthrough.data_health(cfg),
         "horizon_rates": followthrough.horizon_winrates(cfg),
         "watch_items": watch_pool.items(cfg),
+        "alerts": alert_report.weekly(since, alerts_until, cfg),
         "empty_days": (rd.get("verdicts") or {}).get("EMPTY", 0)
                       + (rd.get("verdicts") or {}).get("NO_SCAN", 0),
     }
@@ -280,6 +284,13 @@ def render_md(wk: Optional[dict] = None, cfg: Optional[Config] = None) -> str:
     if not rd.get("digests"):
         lines.append("| — | | | | | | | | | | |")
     lines.append("")
+
+    # ---- 盘中买卖点提醒
+    alert_data = wk.get("alerts")
+    if alert_data is None:
+        alert_data = alert_report.weekly(wk.get("since") or "",
+                                         wk.get("until") or "", cfg)
+    lines += alert_report.weekly_markdown(alert_data, cfg)
 
     # ---- 落选原因
     reasons = rd.get("reasons") or {}
@@ -563,6 +574,11 @@ def format_email_digest(wk: dict, cfg: Optional[Config] = None,
             f"{d.get('buyable_n') or 0:>2}  {d.get('watch_n') or 0:>2}  {top1}")
     if not rd.get("digests"):
         lines.append("（本周无扫描记录）")
+
+    alert_data = wk.get("alerts")
+    if alert_data is None:
+        alert_data = alert_report.weekly(since, until, cfg)
+    lines += alert_report.weekly_email_lines(alert_data, cfg)
 
     hot = _week_hot_sectors(rd)
     lines += ["", "━━ 本周主线（热点板块）━━"]

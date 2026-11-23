@@ -151,6 +151,7 @@ notify.send_alert → 逐条更新 state → 写 tea.log
 - [x] 卖点邮件正文含：代码、名称、条件（止损/止盈）、成本、现价、浮动盈亏、R 倍数、止损/止盈价与来源、建仓日/持有天数，提示「请手动 `tea close`，不自动卖出」
 - [x] 近失自动入 `近失观察轨`：资格复检不剔除、参与 `scan_alerts` 发信；`alert.include_near_miss=false` 可排除
 - [x] 近失纳入 `price_track`；种子邮件含近失段落，主题不再把「仅近失」误标为空仓
+- [x] 买点候选（`pullback_ready` / `preflight_pass`）同步进入 F19 菜单栏 feed；`alert.feed_include_buy=false` 可只保留卖点
 - [x] `seed.near_miss_to_watch=false` 时邮件/报告明确「仅复盘，不入观察池」
 
 ## 8. 已知缺口 / 待迭代

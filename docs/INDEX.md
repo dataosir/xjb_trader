@@ -44,7 +44,7 @@
 | [`prd/03-features/F16-watch-alert-notify.md`](prd/03-features/F16-watch-alert-notify.md) | 观察池买点 + 持仓卖点盘中邮件提醒 | F16 |
 | [`prd/03-features/F17-weekly-email-summary.md`](prd/03-features/F17-weekly-email-summary.md) | 每周选股周报邮件 | F17 |
 | [`prd/03-features/F18-push-notify.md`](prd/03-features/F18-push-notify.md) | 观察池即时 Push（macOS / Bark） | F18 |
-| [`prd/03-features/F19-menubar-alerts.md`](prd/03-features/F19-menubar-alerts.md) | 菜单栏卖点提醒（常驻计数 + 明细 + 已读） | F19 |
+| [`prd/03-features/F19-menubar-alerts.md`](prd/03-features/F19-menubar-alerts.md) | 菜单栏盘中提醒（买点+卖点：常驻计数 + 分节明细 + 已读 + 当天历史） | F19 |
 | [`prd/04-nfr-constraints.md`](prd/04-nfr-constraints.md) | 非功能硬约束 | NFR |
 | [`prd/05-roadmap-backlog.md`](prd/05-roadmap-backlog.md) | 现行迭代 backlog | backlog |
 
@@ -82,7 +82,7 @@
 | [`ops/10-winrate-scan-scheduler.md`](ops/10-winrate-scan-scheduler.md) | 胜率影子扫描自动调度（工作日 14:35 `winrate-scan --scheduled` + 日去重；B-P1-01 对照加速） |
 | [`ops/11-weather-retry-scheduler.md`](ops/11-weather-retry-scheduler.md) | 市场天气缺口 cron 重试（每 3 分钟 `weather-retry-cron.sh`，仅刷新天气） |
 | [`ops/12-handoff-2026-11-05-nas-sync.md`](ops/12-handoff-2026-11-05-nas-sync.md) | 交接：2026-11-05 error_log / fund_flow 修复后 NAS 同步与 AI 跟进清单 |
-| [`ops/13-menubar-alerts.md`](ops/13-menubar-alerts.md) | macOS 菜单栏卖点提醒安装 / 验证 / 排障 |
+| [`ops/13-menubar-alerts.md`](ops/13-menubar-alerts.md) | macOS 菜单栏盘中提醒（买卖点）安装 / 验证 / 排障 |
 
 ---
 

@@ -1,8 +1,9 @@
-// TEA 菜单栏卖点提醒（F19）
+// TEA 菜单栏盘中提醒（F19）：持仓卖点 + 观察池买点
 //
 // 只读 data/alert_feed.json，不参与行情抓取与交易判断。
-// 有未读卖点时标题显示红色计数；点开菜单可看明细、复制代码、标记已读。
-// 已读写入同目录 alert_feed_ack.json，与 Python 侧 tea alert-feed 共用。
+// 有未读提醒时标题显示红色计数；点开菜单按卖点/买点分节看明细、标记已读。
+// 已读写入同目录 alert_feed_ack.json，与 Python 侧 tea alert-feed 共用；
+// 「历史记录」子菜单展示当天已读条目（跨日随 feed 清理）。
 
 import AppKit
 import Foundation
@@ -34,21 +35,37 @@ func signedPct(_ value: Double?) -> String {
     return String(format: "%+.2f%%", v)
 }
 
+func scoreText(_ value: Double?) -> String {
+    guard let v = value else { return "—" }
+    return v.rounded() == v ? String(format: "%.0f", v) : String(format: "%.1f", v)
+}
+
 struct AlertItem {
     let key: String
     let code: String
     let name: String
+    let kind: String
+    let condition: String
     let conditionLabel: String
+    let track: String
+    let intraday: Double?
     let entry: Double?
     let price: Double?
     let chgPct: Double?
     let pnl: Double?
     let pnlPct: Double?
     let rMultiple: Double?
+    let orderPrice: Double?
+    let orderBasis: String
     let stop: Double?
     let target: Double?
     let stopBasis: String
     let targetBasis: String
+    let verdict: String
+    let totalScore: Double?
+    let passThreshold: Double?
+    let pullbackDrop: Double?
+    let pullbackDays: Int?
     let firstSeen: String
     let lastSeen: String
     let active: Bool
@@ -62,18 +79,39 @@ struct AlertItem {
         self.key = key
         self.code = code
         self.name = asString(dict["name"]).isEmpty ? code : asString(dict["name"])
+        let condition = asString(dict["condition"])
+        let rawKind = asString(dict["kind"])
+        if !rawKind.isEmpty {
+            self.kind = rawKind
+        } else if condition.isEmpty {
+            self.kind = "sell"
+        } else {
+            self.kind = (condition == "stop_loss" || condition == "take_profit")
+                ? "sell" : "buy"
+        }
+        self.condition = condition
         let label = asString(dict["condition_label"])
-        self.conditionLabel = label.isEmpty ? asString(dict["condition"]) : label
+        self.conditionLabel = label.isEmpty ? condition : label
+        self.track = asString(dict["track"])
+        self.intraday = asDouble(dict["intraday"])
         self.entry = asDouble(dict["entry"])
         self.price = asDouble(dict["price"])
         self.chgPct = asDouble(dict["chg_pct"])
         self.pnl = asDouble(dict["pnl"])
         self.pnlPct = asDouble(dict["pnl_pct"])
         self.rMultiple = asDouble(dict["r_multiple"])
+        self.orderPrice = asDouble(dict["order_price"])
+        self.orderBasis = asString(dict["order_basis"])
         self.stop = asDouble(dict["stop"])
         self.target = asDouble(dict["target"])
         self.stopBasis = asString(dict["stop_basis"])
         self.targetBasis = asString(dict["target_basis"])
+        self.verdict = asString(dict["verdict"])
+        self.totalScore = asDouble(dict["total_score"])
+        self.passThreshold = asDouble(dict["pass_threshold"])
+        let pb = dict["pullback"] as? [String: Any]
+        self.pullbackDrop = asDouble(pb?["drop"])
+        self.pullbackDays = (pb?["days"] as? NSNumber)?.intValue
         self.firstSeen = asString(dict["first_seen"])
         self.lastSeen = asString(dict["last_seen"])
         self.active = (dict["active"] as? Bool) ?? true
@@ -89,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var feedPath = ""
     private var ackPath = ""
     private var items: [AlertItem] = []
+    private var historyItems: [AlertItem] = []
     private var feedDate = ""
     private var scanAt = ""
     private var updatedAt = ""
@@ -155,19 +194,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: feedPath)) else {
             feedError = "未找到提醒数据，先运行 tea watch-alert"
             items = []
+            historyItems = []
             errorCount = 0
             return
         }
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             feedError = "提醒数据格式无法解析"
             items = []
+            historyItems = []
             errorCount = 0
             return
         }
         let date = asString(obj["date"])
         let acked = loadAck(date: date)
         let raw = (obj["items"] as? [[String: Any]]) ?? []
-        items = raw.compactMap { AlertItem(dict: $0) }.filter { !acked.contains($0.key) }
+        let parsed = raw.compactMap { AlertItem(dict: $0) }
+        items = parsed.filter { !acked.contains($0.key) }
+        historyItems = parsed.filter { acked.contains($0.key) }
         feedDate = date
         scanAt = asString(obj["scan_at"])
         updatedAt = asString(obj["updated_at"])
@@ -189,7 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
                 ])
         }
-        var tip = "TEA 卖点提醒"
+        var tip = "TEA 盘中提醒"
         if !feedDate.isEmpty { tip += " · \(feedDate)" }
         if !scanAt.isEmpty { tip += " · 扫描 \(scanAt)" }
         if !feedError.isEmpty { tip += "\n\(feedError)" }
@@ -207,11 +250,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let headerTitle: String
         if feedDate.isEmpty {
-            headerTitle = "卖点提醒"
+            headerTitle = "盘中提醒"
         } else if scanAt.isEmpty {
-            headerTitle = "卖点提醒 · \(feedDate)"
+            headerTitle = "盘中提醒 · \(feedDate)"
         } else {
-            headerTitle = "卖点提醒 · \(scanAt) 扫描"
+            headerTitle = "盘中提醒 · \(scanAt) 扫描"
         }
         menu.addItem(disabled(headerTitle))
 
@@ -222,12 +265,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         if items.isEmpty {
-            menu.addItem(disabled(feedError.isEmpty ? "今日暂无待读卖点" : ""))
+            menu.addItem(disabled(feedError.isEmpty ? "今日暂无待读提醒" : ""))
         } else {
-            for item in items {
-                menu.addItem(makeAlertItem(item))
+            let sells = items.filter { $0.kind == "sell" }
+            let buys = items.filter { $0.kind != "sell" }
+            if !sells.isEmpty {
+                menu.addItem(disabled("卖点（\(sells.count)）"))
+                for item in sells {
+                    menu.addItem(makeAlertItem(item))
+                }
+            }
+            if !buys.isEmpty {
+                menu.addItem(disabled("买点（\(buys.count)）"))
+                for item in buys {
+                    menu.addItem(makeAlertItem(item))
+                }
             }
         }
+
+        let historyRoot = NSMenuItem(
+            title: "历史记录（今日已读 \(historyItems.count)）", action: nil, keyEquivalent: "")
+        historyRoot.submenu = buildHistoryMenu()
+        menu.addItem(historyRoot)
 
         menu.addItem(.separator())
         let ackAll = NSMenuItem(title: "全部标记已读", action: #selector(ackAll), keyEquivalent: "")
@@ -260,25 +319,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    private func makeAlertItem(_ alert: AlertItem) -> NSMenuItem {
-        let suffix = alert.isTest ? "（测试）" : ""
+    private func buildHistoryMenu() -> NSMenu {
+        let sub = NSMenu()
+        if historyItems.isEmpty {
+            sub.addItem(disabled("今日暂无已读记录"))
+            return sub
+        }
+        let sells = historyItems.filter { $0.kind == "sell" }
+        let buys = historyItems.filter { $0.kind != "sell" }
+        if !sells.isEmpty {
+            sub.addItem(disabled("卖点（\(sells.count)）"))
+            for item in sells {
+                sub.addItem(makeAlertItem(item, history: true))
+            }
+        }
+        if !buys.isEmpty {
+            sub.addItem(disabled("买点（\(buys.count)）"))
+            for item in buys {
+                sub.addItem(makeAlertItem(item, history: true))
+            }
+        }
+        return sub
+    }
+
+    private func makeAlertItem(_ alert: AlertItem, history: Bool = false) -> NSMenuItem {
+        let suffix = (alert.isTest ? "（测试）" : "") + (history ? " · 已读" : "")
         let root = NSMenuItem(
             title: "\(alert.code) \(alert.name) · \(alert.conditionLabel)\(suffix)",
             action: nil, keyEquivalent: "")
         let sub = NSMenu()
 
-        sub.addItem(disabled("现价 \(priceText(alert.price))（\(signedPct(alert.chgPct))）　成本 \(priceText(alert.entry))"))
-        sub.addItem(disabled("浮动 \(signedMoney(alert.pnl))（\(signedPct(alert.pnlPct))）"
-            + (alert.rMultiple.map { "　R \(String(format: "%.2f", $0))" } ?? "")))
-        sub.addItem(disabled("止损 \(priceText(alert.stop))"
-            + (alert.stopBasis.isEmpty ? "" : "（\(alert.stopBasis)）")
-            + "　止盈 \(priceText(alert.target))"
-            + (alert.targetBasis.isEmpty ? "" : "（\(alert.targetBasis)）")))
+        if alert.kind == "sell" {
+            sub.addItem(disabled("现价 \(priceText(alert.price))（\(signedPct(alert.chgPct))）　成本 \(priceText(alert.entry))"))
+            sub.addItem(disabled("浮动 \(signedMoney(alert.pnl))（\(signedPct(alert.pnlPct))）"
+                + (alert.rMultiple.map { "　R \(String(format: "%.2f", $0))" } ?? "")))
+            sub.addItem(disabled("止损 \(priceText(alert.stop))"
+                + (alert.stopBasis.isEmpty ? "" : "（\(alert.stopBasis)）")
+                + "　止盈 \(priceText(alert.target))"
+                + (alert.targetBasis.isEmpty ? "" : "（\(alert.targetBasis)）")))
+        } else {
+            let intraday = alert.intraday.map { String(format: "%.0f%%", $0 * 100) } ?? "—"
+            sub.addItem(disabled("现价 \(priceText(alert.price))（分时 \(intraday)）"))
+            if let order = alert.orderPrice {
+                sub.addItem(disabled("建议挂单 \(priceText(order))"
+                    + (alert.orderBasis.isEmpty ? "" : "（\(alert.orderBasis)）")))
+            }
+            sub.addItem(disabled("止损 \(priceText(alert.stop))　止盈 \(priceText(alert.target))"))
+            if !alert.verdict.isEmpty {
+                sub.addItem(disabled("预审 \(alert.verdict) "
+                    + "\(scoreText(alert.totalScore))/\(scoreText(alert.passThreshold))"))
+            }
+            if let drop = alert.pullbackDrop {
+                let days = alert.pullbackDays.map { "\($0)" } ?? "—"
+                sub.addItem(disabled("回撤 \(signedPct(drop))（入池 \(days) 天）"))
+            }
+            if !alert.track.isEmpty {
+                sub.addItem(disabled("轨道 \(alert.track)"))
+            }
+        }
         if !alert.firstSeen.isEmpty || !alert.lastSeen.isEmpty {
             sub.addItem(disabled("首次 \(alert.firstSeen) · 最近 \(alert.lastSeen)"))
         }
         if !alert.active {
-            sub.addItem(disabled("当前已回稳（仅保留当天记录）"))
+            sub.addItem(disabled(alert.kind == "sell"
+                ? "当前已回稳（仅保留当天记录）"
+                : "当前条件已不满足（仅保留当天记录）"))
         }
         sub.addItem(.separator())
 
@@ -294,10 +399,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sub.addItem(copyBody)
         }
 
-        let ack = NSMenuItem(title: "标记已读", action: #selector(ackOne(_:)), keyEquivalent: "")
-        ack.target = self
-        ack.representedObject = alert.key
-        sub.addItem(ack)
+        if history {
+            sub.addItem(disabled("已读（仅保留当天记录）"))
+        } else {
+            let ack = NSMenuItem(title: "标记已读", action: #selector(ackOne(_:)), keyEquivalent: "")
+            ack.target = self
+            ack.representedObject = alert.key
+            sub.addItem(ack)
+        }
 
         root.submenu = sub
         return root
@@ -342,8 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                   options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: URL(fileURLWithPath: ackPath), options: .atomic)
         }
-        let acked = Set(keys)
-        items.removeAll { acked.contains($0.key) }
+        reloadFeed()
         updateTitle()
     }
 

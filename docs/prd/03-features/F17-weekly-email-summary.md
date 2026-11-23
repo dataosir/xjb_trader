@@ -22,7 +22,7 @@
 
 - 新 CLI：`tea weekly-email`（单次发送，适合 launchd 周五触发）  
 - 报告体：复用 `weekly.collect` + `weekly.render_md`（与 `tea weekly --write` 同源，**完整版仅落盘本地**）  
-- 邮件正文：`format_email_digest` 精简摘要（核心一览 / 空仓对比 / 本周主线 / 选股名单 / 样本积累 / 质量确认）；`weekly_email.include_full_report=true` 可恢复附完整 Markdown  
+- 邮件正文：`format_email_digest` 精简摘要（核心一览 / 空仓对比 / 本周买卖点提醒 / 本周主线 / 选股名单 / 样本积累 / 质量确认）；`weekly_email.include_full_report=true` 可恢复附完整 Markdown  
 - 邮件：复用 `notify.send_email`（SMTP 配置与 F16 共用 `notify.email.*`）  
 - 主题前缀：默认 `[TEA周报]`（与观察提醒 `[TEA观察]` 区分，可配置）  
 - 去重：`data/weekly_email_state.json`，同 ISO 周只发一封（`weekly_email.dedupe_per_week`）  
@@ -73,7 +73,8 @@ notify.send_email → 更新 state → tea.log
 
 ## 6. 代码锚点
 
-- `tea/reporting/weekly.py` — `send_email_report` / 去重 state  
+- `tea/reporting/weekly.py` — `send_email_report` / 去重 state；周报正文含买卖点段  
+- `tea/reporting/alerts.py` — 买卖点周汇总（读取 `alert_history.json` 按日快照）  
 - `tea/core/notify.py` — `smtp_ready` / `send_email(subject_prefix=...)`  
 - `tea/runtime/runner.py` — `weekly_email()`  
 - `tea/runtime/cli.py` — `weekly-email` 子命令  
@@ -81,7 +82,7 @@ notify.send_email → 更新 state → tea.log
 
 ## 7. 验收标准
 
-- [ ] 周五交易日 + 已配邮箱 → 收到含「核心一览 / 空仓对比 / 本周选股 / 样本积累 / 质量确认」的精简周报邮件  
+- [ ] 周五交易日 + 已配邮箱 → 收到含「核心一览 / 空仓对比 / 本周买卖点提醒 / 本周选股 / 样本积累 / 质量确认」的精简周报邮件  
 - [ ] 同周重复触发只发一封  
 - [ ] `--force` 可忽略周五与去重（演练）  
 - [ ] `selftest` mock SMTP 覆盖发送与去重  

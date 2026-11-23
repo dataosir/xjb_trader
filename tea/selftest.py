@@ -4001,8 +4001,10 @@ def check_watch_alert(t: Suite, c: Config) -> None:
     pool_path = c.data_file("watch_pool_file")
     utils.write_json(pool_path, {"items": [item], "removed": []})
     state_path = c.data_file("watch_alert_state_file")
-    if os.path.exists(state_path):
-        os.remove(state_path)
+    for path in (state_path, c.data_file("alert_feed_file"),
+                 c.data_file("alert_feed_ack_file")):
+        if os.path.exists(path):
+            os.remove(path)
 
     c.set("alert.enabled", True)
     c.set("alert.condition", wp_mod.CONDITION_PULLBACK)
@@ -4040,6 +4042,8 @@ def check_watch_alert(t: Suite, c: Config) -> None:
         t.eq("首次发信成功", len(res.get("sent") or []), 1)
         t.ok("state 已记录去重", wp_mod.is_alert_sent(utils.today_str(), TARGET,
                                                      wp_mod.CONDITION_PULLBACK, c))
+        t.eq("买点同步写入菜单栏 feed", res.get("feed_items"), 1)
+        t.eq("feed 计数含 1 条买点", (res.get("feed_counts") or {}).get("buy"), 1)
 
         sent_box.clear()
         res2 = runner_mod.watch_alert(cfg=c, market=None, io=None, force=True)
@@ -4124,7 +4128,8 @@ def check_position_alert(t: Suite, c: Config, mk: FakeMarket) -> None:
     pool_path = c.data_file("watch_pool_file")
     state_path = c.data_file("position_alert_state_file")
     watch_state_path = c.data_file("watch_alert_state_file")
-    for path in (state_path, watch_state_path):
+    for path in (state_path, watch_state_path,
+                 c.data_file("alert_feed_file"), c.data_file("alert_feed_ack_file")):
         if os.path.exists(path):
             os.remove(path)
     utils.write_json(pool_path, {"items": [], "removed": []})
@@ -4173,6 +4178,24 @@ def check_position_alert(t: Suite, c: Config, mk: FakeMarket) -> None:
         t.ok("state 已记录持仓提醒", pos_alert_mod.is_alert_sent(
             utils.today_str(), TARGET, pos_alert_mod.CONDITION_STOP, c))
         t.ok("提醒不等于卖出", portfolio.find_position(TARGET, c) is not None)
+
+        # ---- 通知渠道全部关闭：不发信，但菜单栏 feed 仍更新
+        state_snapshot = pos_alert_mod.load_state(c)
+        if os.path.exists(state_path):
+            os.remove(state_path)
+        c.set("notify.email.enabled", False)
+        orig_in_session = runner_mod.Timing.in_session
+        runner_mod.Timing.in_session = lambda self, when=None: True
+        try:
+            feed_only = runner_mod.watch_alert(cfg=c, market=mk, io=None, force=False)
+        finally:
+            runner_mod.Timing.in_session = orig_in_session
+            pos_alert_mod.save_state(state_snapshot, c)
+            c.set("notify.email.enabled", True)
+        t.eq("无通知渠道仍写 feed", feed_only.get("feed_items"), 1)
+        t.eq("无通知渠道不发信", len(feed_only.get("sent_positions") or []), 0)
+        t.eq("无通知渠道记 notify_skipped", feed_only.get("notify_skipped"), 1)
+        t.ok("无通知渠道无 failed", not feed_only.get("failed_positions"))
 
         # ---- 同日同条件去重
         sent_box.clear()
@@ -5019,9 +5042,12 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         check_notify_setup(t, tmp)
         check_t3_attribution_and_scheduled_review(t, c)
         check_weekly_email(t, c)
-        from tea.tests.checks.reporting import check_email_digest, check_quality_reports
+        from tea.tests.checks.reporting import (
+            check_alert_reports, check_email_digest, check_quality_reports,
+        )
         check_email_digest(t, c)
         check_quality_reports(t, c)
+        check_alert_reports(t, c)
         return t.report()
     finally:
         sent_mod.clear_cache()

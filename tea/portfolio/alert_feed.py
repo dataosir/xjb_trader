@@ -1,20 +1,40 @@
-"""菜单栏卖点提醒数据源（F19）。
+"""盘中提醒 feed 数据源（F19）：持仓卖点 + 观察池买点。
 
-盘中 ``watch-alert`` 每轮把持仓止损/止盈候选落到 ``data/alert_feed.json``，
+盘中 ``watch-alert`` 每轮把买卖候选一次性落到 ``data/alert_feed.json``，
 macOS 菜单栏 App 只读该文件；「已读」由 App 或 ``tea alert-feed --ack`` 写入
 ``data/alert_feed_ack.json``。落盘与邮件/Bark 是否发送成功无关，邮件漏收时
 菜单栏仍然能看到当天触发记录。
 """
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Dict, List, Optional
 
 from tea.config.config_store import Config, load_config
 from tea.core import utils
 
-SCHEMA = 1
+SCHEMA = 2
+HISTORY_SCHEMA = 1
+KIND_SELL = "sell"
+KIND_BUY = "buy"
 CONDITION_STOP = "stop_loss"
 CONDITION_TARGET = "take_profit"
+CONDITION_PULLBACK = "pullback_ready"
+CONDITION_PREFLIGHT = "preflight_pass"
+
+_SELL_CONDITIONS = {CONDITION_STOP, CONDITION_TARGET}
+_KIND_RANK = {KIND_SELL: 0, KIND_BUY: 1}
+_LABELS = {
+    CONDITION_STOP: "止损触发",
+    CONDITION_TARGET: "止盈触发",
+    CONDITION_PULLBACK: "回踩就绪",
+    CONDITION_PREFLIGHT: "预审通过",
+}
+_COMMON_FIELDS = ("price", "stop", "target", "sl_pct", "tp_pct")
+_SELL_FIELDS = ("entry", "chg_pct", "shares", "pnl", "pnl_pct", "r_multiple",
+                "stop_basis", "target_basis", "opened_date", "hold_days", "stage")
+_BUY_FIELDS = ("track", "intraday", "order_price", "order_basis",
+               "verdict", "total_score", "pass_threshold", "pullback")
 
 
 def feed_path(cfg: Optional[Config] = None) -> str:
@@ -25,12 +45,96 @@ def ack_path(cfg: Optional[Config] = None) -> str:
     return (cfg or load_config()).data_file("alert_feed_ack_file")
 
 
+def history_path(cfg: Optional[Config] = None) -> str:
+    return (cfg or load_config()).data_file("alert_history_file")
+
+
+def load_history(cfg: Optional[Config] = None) -> dict:
+    """按日快照，供日报/周报/种子报告跨天汇总；菜单栏历史仍只读当天 feed。"""
+    data = utils.read_json(history_path(cfg), default=None)
+    if not isinstance(data, dict):
+        data = {}
+    days = data.get("days")
+    if not isinstance(days, dict):
+        days = {}
+    data["schema"] = HISTORY_SCHEMA
+    data["days"] = days
+    return data
+
+
+def _archive_day(cfg: Config, feed: dict) -> None:
+    day = str(feed.get("date") or "")
+    if not day:
+        return
+    history = load_history(cfg)
+    days = history["days"]
+    days[day] = {
+        key: feed.get(key) for key in
+        ("date", "scan_at", "updated_at", "scanned",
+         "errors", "missing_levels", "items")
+        if key in feed
+    }
+    retain = max(1, int(cfg.get("alert.report_history_days", 90)))
+    cutoff = (utils.now().date() - timedelta(days=retain)).isoformat()
+    history["days"] = {d: v for d, v in days.items() if str(d) >= cutoff}
+    history["updated_at"] = utils.now().strftime("%Y-%m-%d %H:%M:%S")
+    utils.write_json(history_path(cfg), history)
+
+
+def _as_day_records(items, day: str) -> List[dict]:
+    return [dict(r, date=day) for r in items or [] if isinstance(r, dict)]
+
+
+def day_records(day: Optional[str] = None,
+                cfg: Optional[Config] = None) -> List[dict]:
+    """某日买卖点记录：当天优先读实时 feed，历史日读按日快照。"""
+    cfg = cfg or load_config()
+    day = day or utils.today_str()
+    feed = load_feed(cfg)
+    if str(feed.get("date") or "") == day:
+        return _as_day_records(feed.get("items"), day)
+    slot = (load_history(cfg).get("days") or {}).get(day) or {}
+    return _as_day_records(slot.get("items"), day)
+
+
+def range_records(since: str, until: str,
+                  cfg: Optional[Config] = None) -> List[dict]:
+    """区间内买卖点记录（周报用），当天用实时 feed 覆盖快照。"""
+    cfg = cfg or load_config()
+    out: List[dict] = []
+    for day, slot in sorted((load_history(cfg).get("days") or {}).items()):
+        if since <= str(day) <= until:
+            out.extend(_as_day_records((slot or {}).get("items"), str(day)))
+    feed = load_feed(cfg)
+    live_day = str(feed.get("date") or "")
+    if since <= live_day <= until:
+        out = [r for r in out if r.get("date") != live_day]
+        out.extend(_as_day_records(feed.get("items"), live_day))
+    return out
+
+
+def _kind_of(condition: str) -> str:
+    return KIND_SELL if str(condition or "") in _SELL_CONDITIONS else KIND_BUY
+
+
+def _label_of(condition: str, given: Optional[str] = None) -> str:
+    if given:
+        return str(given)
+    return _LABELS.get(str(condition or ""), str(condition or ""))
+
+
 def load_feed(cfg: Optional[Config] = None) -> dict:
     data = utils.read_json(feed_path(cfg), default=None)
     if not isinstance(data, dict):
         return {"schema": SCHEMA, "date": "", "items": []}
     data.setdefault("schema", SCHEMA)
-    data.setdefault("items", [])
+    items = data.get("items")
+    if not isinstance(items, list):
+        items = []
+    for rec in items:
+        if isinstance(rec, dict):
+            rec.setdefault("kind", _kind_of(rec.get("condition")))
+    data["items"] = items
     return data
 
 
@@ -53,94 +157,178 @@ def _acked_keys(cfg: Config, today: str) -> set:
     return {str(k) for k in ack.get("keys") or []}
 
 
+def visible_items(feed: Optional[dict] = None,
+                  cfg: Optional[Config] = None) -> List[dict]:
+    """按 feed 日期过滤已读条目；CLI 与 menubar status 共用。"""
+    cfg = cfg or load_config()
+    feed = feed or load_feed(cfg)
+    items = [r for r in feed.get("items") or [] if isinstance(r, dict)]
+    today = str(feed.get("date") or "")
+    if not today:
+        return items
+    acked = _acked_keys(cfg, today)
+    return [r for r in items if str(r.get("key") or "") not in acked]
+
+
+def acked_items(feed: Optional[dict] = None,
+                cfg: Optional[Config] = None) -> List[dict]:
+    """今日已读条目（菜单栏历史记录）；已读只保留当天。"""
+    cfg = cfg or load_config()
+    feed = feed or load_feed(cfg)
+    items = [r for r in feed.get("items") or [] if isinstance(r, dict)]
+    today = str(feed.get("date") or "")
+    if not today:
+        return []
+    acked = _acked_keys(cfg, today)
+    return [r for r in items if str(r.get("key") or "") in acked]
+
+
 def _write_feed(cfg: Config, feed: dict) -> str:
     return utils.write_json(feed_path(cfg), feed)
 
 
-def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None,
-           scan: Optional[dict] = None, now=None) -> dict:
-    """合并本轮卖点候选到 feed；当日已触发项保留，供菜单栏回看。
+def _unack_keys(cfg: Config, today: str, keys, stamp: str) -> None:
+    """条件回稳后再次触发：视为新一波，撤销已读让提醒重新出现。"""
+    if not keys:
+        return
+    ack = load_ack(cfg)
+    if str(ack.get("date") or "") != today:
+        return
+    drop = {str(k) for k in keys}
+    ack["keys"] = sorted(k for k in ack.get("keys") or [] if str(k) not in drop)
+    ack["updated_at"] = stamp
+    utils.write_json(ack_path(cfg), ack)
 
-    - 同一 ``date|code|condition`` 只保留一条，刷新现价/浮盈/正文并累加 ``seen_count``；
-    - 本轮未再触发的条目保留（``active=False``），由用户标记已读后移除；
-    - 跨日旧条目与已读条目不再写入。
+
+def _upsert(items: Dict[str, dict], today: str, cand: dict, stamp: str,
+            kind: str, default_condition: Optional[str] = None) -> None:
+    code = utils.norm_code(cand.get("code") or "")
+    condition = str(cand.get("condition") or default_condition or "")
+    if not code or not condition:
+        return
+    key = _item_key(today, code, condition)
+    rec = items.get(key) or {
+        "key": key,
+        "date": today,
+        "code": code,
+        "name": cand.get("name") or code,
+        "kind": kind,
+        "condition": condition,
+        "condition_label": _label_of(condition, cand.get("condition_label")),
+        "first_seen": stamp,
+        "seen_count": 0,
+    }
+    rec.update({
+        "kind": kind,
+        "name": cand.get("name") or rec.get("name") or code,
+        "condition": condition,
+        "condition_label": _label_of(condition, cand.get("condition_label")),
+        "active": True,
+        "last_seen": stamp,
+        "seen_count": int(rec.get("seen_count") or 0) + 1,
+        "body": cand.get("body") or rec.get("body") or "",
+    })
+    values = dict(cand)
+    if kind == KIND_BUY:
+        levels = cand.get("levels") or {}
+        for field in ("sl_pct", "tp_pct"):
+            if values.get(field) is None and levels.get(field) is not None:
+                values[field] = levels.get(field)
+    for field in _COMMON_FIELDS + (_SELL_FIELDS if kind == KIND_SELL else _BUY_FIELDS):
+        if values.get(field) is not None:
+            rec[field] = values[field]
+    items[key] = rec
+
+
+def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None,
+           scan: Optional[dict] = None, now=None, *,
+           buy_candidates: Optional[List[dict]] = None,
+           buy_scan: Optional[dict] = None) -> dict:
+    """合并本轮卖点/买点候选到 feed；当日已触发项保留，供菜单栏回看。
+
+    - 同一 ``date|code|condition`` 只保留一条，刷新字段并累加 ``seen_count``；
+    - 本轮未再触发的条目保留（``active=False``），由用户标记已读后隐藏；
+    - 已读条目保留为占位记录（读时过滤）；条件回稳后再次触发视为新一波，
+      自动撤销已读并重新计数。持续满足不会因已读而反复提醒；
+    - ``buy_candidates is None`` 表示本轮不管理买点（旧调用语义）；传入列表
+      （含空列表）则买点同样参与失效/刷新。买卖必须一次写入，避免互相置 inactive。
     """
     cfg = cfg or load_config()
     now = now or utils.now()
     today = utils.today_str(now.date())
     stamp = now.strftime("%Y-%m-%d %H:%M:%S")
     scan = scan or {}
+    buy_scan = buy_scan or {}
+    manage_buy = buy_candidates is not None
 
     old = load_feed(cfg)
     items: Dict[str, dict] = {}
+    previous: Dict[str, dict] = {}
     if str(old.get("date") or "") == today:
         for rec in old.get("items") or []:
             key = str(rec.get("key") or "")
-            if key:
-                items[key] = dict(rec, active=False)
+            if not key:
+                continue
+            previous[key] = rec
+            kind = rec.get("kind") or _kind_of(rec.get("condition"))
+            items[key] = dict(rec, active=False) if (
+                manage_buy or kind == KIND_SELL) else dict(rec)
 
     for cand in candidates or []:
-        code = utils.norm_code(cand.get("code") or "")
-        condition = str(cand.get("condition") or "")
-        if not code or not condition:
-            continue
-        key = _item_key(today, code, condition)
-        rec = items.get(key) or {
-            "key": key,
-            "date": today,
-            "code": code,
-            "name": cand.get("name") or code,
-            "condition": condition,
-            "condition_label": cand.get("condition_label") or condition,
-            "first_seen": stamp,
-            "seen_count": 0,
-        }
-        rec.update({
-            "name": cand.get("name") or rec.get("name") or code,
-            "condition_label": cand.get("condition_label") or condition,
-            "entry": cand.get("entry"),
-            "price": cand.get("price"),
-            "chg_pct": cand.get("chg_pct"),
-            "shares": cand.get("shares"),
-            "pnl": cand.get("pnl"),
-            "pnl_pct": cand.get("pnl_pct"),
-            "r_multiple": cand.get("r_multiple"),
-            "stop": cand.get("stop"),
-            "target": cand.get("target"),
-            "stop_basis": cand.get("stop_basis"),
-            "target_basis": cand.get("target_basis"),
-            "sl_pct": cand.get("sl_pct"),
-            "tp_pct": cand.get("tp_pct"),
-            "opened_date": cand.get("opened_date"),
-            "hold_days": cand.get("hold_days"),
-            "stage": cand.get("stage"),
-            "active": True,
-            "last_seen": stamp,
-            "seen_count": int(rec.get("seen_count") or 0) + 1,
-            "body": cand.get("body") or rec.get("body") or "",
-        })
-        items[key] = rec
+        _upsert(items, today, cand, stamp, KIND_SELL)
+
+    if manage_buy:
+        default_condition = str(
+            buy_scan.get("condition") or CONDITION_PULLBACK)
+        for cand in buy_candidates or []:
+            _upsert(items, today, cand, stamp, KIND_BUY, default_condition)
 
     acked = _acked_keys(cfg, today)
-    ordered = [items[k] for k in sorted(items) if k not in acked]
+    reopened = []
+    for key, rec in items.items():
+        prev = previous.get(key)
+        if (key in acked and prev is not None
+                and not prev.get("active", True) and rec.get("active")):
+            rec["acked"] = False
+            reopened.append(key)
+    _unack_keys(cfg, today, reopened, stamp)
+
+    ordered = sorted(items.values(),
+                     key=lambda r: (_KIND_RANK.get(r.get("kind"), 9),
+                                    str(r.get("key") or "")))
+
+    errors = list(scan.get("errors") or [])
+    for err in buy_scan.get("errors") or []:
+        if isinstance(err, dict):
+            errors.append({"code": err.get("code"),
+                           "error": f"买点：{err.get('error')}"})
+        else:
+            errors.append({"error": f"买点：{err}"})
 
     feed = {
         "schema": SCHEMA,
         "date": today,
         "updated_at": stamp,
-        "scan_at": scan.get("at") or old.get("scan_at") or "",
-        "scanned": int(scan.get("scanned") or 0),
-        "errors": list(scan.get("errors") or [])[:10],
+        "scan_at": (scan.get("at") or buy_scan.get("at")
+                    or old.get("scan_at") or ""),
+        "scanned": int(scan.get("scanned")
+                       or buy_scan.get("scanned") or 0),
+        "errors": errors[:10],
         "missing_levels": list(scan.get("missing_levels") or [])[:10],
         "items": ordered,
     }
     _write_feed(cfg, feed)
+    _archive_day(cfg, feed)
     return feed
 
 
 def ack(cfg: Optional[Config] = None, codes: Optional[List[str]] = None,
         all_items: bool = False, now=None) -> dict:
-    """标记已读：``all_items=True`` 清空当日；否则按代码标记。"""
+    """标记已读：``all_items=True`` 清空当日；否则按代码标记该代码全部条件。
+
+    按代码标记会同时清掉同一代码的买点与卖点；菜单栏按 key 精确标记。
+    feed 中保留已读占位记录，读时过滤；同一条件回稳后再次触发会自动重新出现。
+    """
     cfg = cfg or load_config()
     now = now or utils.now()
     today = utils.today_str(now.date())
@@ -159,23 +347,56 @@ def ack(cfg: Optional[Config] = None, codes: Optional[List[str]] = None,
         "updated_at": now.strftime("%Y-%m-%d %H:%M:%S"),
     })
 
-    feed["items"] = [r for r in feed.get("items") or [] if str(r.get("key")) not in keys]
+    for rec in feed.get("items") or []:
+        if str(rec.get("key")) in keys:
+            rec["acked"] = True
     feed["updated_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
     _write_feed(cfg, feed)
-    return {"acked": len(keys), "remaining": len(feed["items"])}
+    return {"acked": len(keys), "remaining": len(visible_items(feed, cfg))}
 
 
-def test_item(now=None) -> dict:
-    """菜单栏安装自检用的假卖点（不会被当成真实交易信号）。"""
+def test_item(now=None, kind: str = KIND_SELL) -> dict:
+    """菜单栏安装自检用的假提醒（不会被当成真实交易信号）。"""
     now = now or utils.now()
     today = utils.today_str(now.date())
     stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    if kind == KIND_BUY:
+        return {
+            "key": _item_key(today, "000000", CONDITION_PULLBACK),
+            "date": today,
+            "code": "000000",
+            "name": "测试标的",
+            "kind": KIND_BUY,
+            "condition": CONDITION_PULLBACK,
+            "condition_label": "测试提醒（非真实买点）",
+            "track": "观察池",
+            "price": 10.0,
+            "intraday": 0.22,
+            "order_price": 9.8,
+            "order_basis": "测试回踩 2%",
+            "stop": 9.4,
+            "target": 11.2,
+            "sl_pct": 4.0,
+            "tp_pct": 12.0,
+            "verdict": "测试通过",
+            "total_score": 80,
+            "pass_threshold": 70,
+            "pullback": {"drop": -3.0, "days": 2, "hint": "测试"},
+            "test": True,
+            "active": True,
+            "first_seen": stamp,
+            "last_seen": stamp,
+            "seen_count": 1,
+            "body": "这是菜单栏安装自检提醒，不是真实买点。\n"
+                    "确认菜单栏出现红色计数后，点「标记已读」即可清除。",
+        }
     entry, price = 10.0, 9.5
     return {
         "key": _item_key(today, "000000", CONDITION_STOP),
         "date": today,
         "code": "000000",
         "name": "测试标的",
+        "kind": KIND_SELL,
         "condition": CONDITION_STOP,
         "condition_label": "测试提醒（非真实卖点）",
         "entry": entry,
@@ -204,13 +425,14 @@ def test_item(now=None) -> dict:
     }
 
 
-def update_test(cfg: Optional[Config] = None, now=None) -> dict:
+def update_test(cfg: Optional[Config] = None, now=None,
+                kind: str = KIND_SELL) -> dict:
     cfg = cfg or load_config()
     now = now or utils.now()
     today = utils.today_str(now.date())
     feed = load_feed(cfg)
     items = [r for r in feed.get("items") or [] if str(r.get("date") or "") == today]
-    item = test_item(now)
+    item = test_item(now, kind)
     items = [r for r in items if r.get("key") != item["key"]] + [item]
     # 同一天重复做安装自检时，上一次的「已读」不应挡住这次测试提醒。
     ack = load_ack(cfg)
@@ -230,24 +452,97 @@ def update_test(cfg: Optional[Config] = None, now=None) -> dict:
     return feed
 
 
-def format_feed(feed: Optional[dict] = None, cfg: Optional[Config] = None) -> str:
-    feed = feed or load_feed(cfg)
-    items = feed.get("items") or []
-    when = feed.get("scan_at") or feed.get("updated_at") or "—"
-    lines = [f"卖点提醒 · {feed.get('date') or '—'} · 最后扫描 {when} · 共 {len(items)} 条"]
-    if feed.get("errors"):
-        lines.append(f"  扫描错误 {len(feed['errors'])} 只（最后：{feed['errors'][-1].get('error')}）")
-    if not items:
-        lines.append("  今日暂无待读卖点。菜单栏：tea menubar install")
-        return "\n".join(lines)
-    for r in items:
-        label = r.get("condition_label") or r.get("condition")
-        state = "" if r.get("active", True) else " · 已回稳"
-        lines.append(
-            f"  ● {r.get('code')} {r.get('name')} · {label}{state}"
+def _intraday_text(value) -> str:
+    try:
+        return f"{float(value) * 100:.0f}%"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _score_text(value) -> str:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    return str(int(num)) if num.is_integer() else f"{num:.1f}"
+
+
+def _format_sell(r: dict) -> str:
+    label = r.get("condition_label") or r.get("condition")
+    state = "" if r.get("active", True) else " · 已回稳"
+    return (f"  ● {r.get('code')} {r.get('name')} · {label}{state}"
             f"　现价 {utils.num(r.get('price'))}　成本 {utils.num(r.get('entry'))}"
             f"　浮动 {utils.money(r.get('pnl'))}（{utils.pct(r.get('pnl_pct'))}）"
             f"　止损 {utils.num(r.get('stop'))} / 止盈 {utils.num(r.get('target'))}"
             f"　最近 {r.get('last_seen')}")
+
+
+def _format_buy(r: dict) -> str:
+    label = r.get("condition_label") or r.get("condition")
+    state = "" if r.get("active", True) else " · 已回稳"
+    basis = r.get("order_basis") or ""
+    order = (f"　挂单 {utils.num(r.get('order_price'))}"
+             + (f"（{basis}）" if basis else ""))
+    verdict = ""
+    if r.get("verdict"):
+        verdict = (f"　预审 {r.get('verdict')} "
+                   f"{_score_text(r.get('total_score'))}/"
+                   f"{_score_text(r.get('pass_threshold'))}")
+    pb = r.get("pullback") or {}
+    pullback = ""
+    if isinstance(pb, dict) and pb.get("drop") is not None:
+        pullback = f"　回撤 {utils.pct(pb.get('drop'))}（{pb.get('days')} 天）"
+    return (f"  ● {r.get('code')} {r.get('name')} · {label}{state}"
+            f"　现价 {utils.num(r.get('price'))}（分时 {_intraday_text(r.get('intraday'))}）"
+            f"{order}"
+            f"　止损 {utils.num(r.get('stop'))} / 止盈 {utils.num(r.get('target'))}"
+            f"{verdict}{pullback}　最近 {r.get('last_seen')}")
+
+
+def format_feed(feed: Optional[dict] = None,
+                cfg: Optional[Config] = None) -> str:
+    feed = feed or load_feed(cfg)
+    items = visible_items(feed, cfg)
+    sells = [r for r in items
+             if (r.get("kind") or _kind_of(r.get("condition"))) == KIND_SELL]
+    buys = [r for r in items
+            if (r.get("kind") or _kind_of(r.get("condition"))) == KIND_BUY]
+    when = feed.get("scan_at") or feed.get("updated_at") or "—"
+    lines = [f"盘中提醒 · {feed.get('date') or '—'} · 最后扫描 {when}"
+             f" · 共 {len(items)} 条（卖点 {len(sells)} / 买点 {len(buys)}）"]
+    if feed.get("errors"):
+        lines.append(f"  扫描错误 {len(feed['errors'])} 只（最后：{feed['errors'][-1].get('error')}）")
+    if not items:
+        lines.append("  今日暂无待读提醒。菜单栏：tea menubar install")
+        return "\n".join(lines)
+    if sells:
+        lines.append("  ── 卖点 ──")
+        lines.extend(_format_sell(r) for r in sells)
+    if buys:
+        lines.append("  ── 买点 ──")
+        lines.extend(_format_buy(r) for r in buys)
     lines.append("  已读：tea alert-feed --ack <代码> / --ack-all")
+    return "\n".join(lines)
+
+
+def format_history(feed: Optional[dict] = None,
+                   cfg: Optional[Config] = None) -> str:
+    feed = feed or load_feed(cfg)
+    items = acked_items(feed, cfg)
+    sells = [r for r in items
+             if (r.get("kind") or _kind_of(r.get("condition"))) == KIND_SELL]
+    buys = [r for r in items
+            if (r.get("kind") or _kind_of(r.get("condition"))) == KIND_BUY]
+    when = feed.get("scan_at") or feed.get("updated_at") or "—"
+    lines = [f"盘中提醒历史 · {feed.get('date') or '—'} · 最后扫描 {when}"
+             f" · 已读 {len(items)} 条（卖点 {len(sells)} / 买点 {len(buys)}）"]
+    if not items:
+        lines.append("  今日暂无已读提醒。")
+        return "\n".join(lines)
+    if sells:
+        lines.append("  ── 已读卖点 ──")
+        lines.extend(_format_sell(r) for r in sells)
+    if buys:
+        lines.append("  ── 已读买点 ──")
+        lines.extend(_format_buy(r) for r in buys)
     return "\n".join(lines)

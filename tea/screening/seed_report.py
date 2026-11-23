@@ -359,6 +359,14 @@ def render_md(result: dict, cfg: Optional[Config] = None) -> str:
             lines += _scoring_dims_lines(e)
         lines.append("")
 
+    # ---- 盘中买卖点（F19，只读；截至本报告生成时点）
+    from tea.reporting import alerts as alert_report
+    alert_day = str(result.get("at") or "")[:10] or utils.today_str()
+    alert_lines = alert_report.daily_lines(alert_day, cfg)
+    lines += ["## 今日盘中提醒（买点+卖点，截至本报告生成）", ""]
+    lines += alert_lines or ["截至本报告生成，今日暂无买卖点提醒。"]
+    lines.append("")
+
     # ---- 低吸（启动前夕）观察
     eve = result.get("eve") or []
     ew = result.get("eve_window") or [1.0, 3.0]
@@ -1070,6 +1078,12 @@ def format_seed_email_digest(result: dict, cfg: Optional[Config] = None) -> str:
         lines.append(_email_summary_text([], [], empty_text="今日无可买、无观察标的。"))
     else:
         lines.append(_email_summary_text(buyable, watch, eve=eve, near_miss=near))
+    from tea.reporting import alerts as alert_report
+    alert_day = str(result.get("at") or "")[:10] or utils.today_str()
+    digest = alert_report.daily_digest(alert_day, cfg)
+    if digest:
+        lines.append("")
+        lines.append("盘中提醒（截至本次扫描）：" + digest)
     if near:
         lines.append(
             "近失票已纳入「近失观察轨」，回踩就绪时盘中提醒；不自动买入。"
