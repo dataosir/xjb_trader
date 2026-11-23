@@ -423,6 +423,26 @@ class Screener:
         # 当日最强板块涨幅（取自排名表本身，比 TOP3 入池后的最大值更早拿到）：
         # 温和票结构分要在遍历成分股前就知道窗口下限。
         strongest = max([s.get("chg") or 0.0 for s in sectors], default=0.0)
+        # 备源只有同花顺 881xxx 行业代码，不是东财 BK：东财成分股必然拉不到。
+        # 有限降级：改取同花顺行业详情页首屏成分股（默认 20 只/行业）当观察样本；
+        # 它没有总市值、也不是全量成员，所以绝不参与可买判定（seed_scan 会降级）。
+        degraded = bool(getattr(self.mk, "sector_degraded", False)) or (
+            bool(sectors) and not any(str(s.get("bk") or "").startswith("BK") for s in sectors))
+        if degraded:
+            if not bool(cfg.get("market.member_backup_enabled", True)):
+                utils.tell(io, "  ⚠️  板块排名来自同花顺备源（无东财板块代码），成分股备源已关闭，"
+                              "跳过板块内选股；东财接口恢复后请重跑 seed")
+                return {"top": [], "qualified": [], "scored": [], "degraded": True,
+                        "max_sector_chg": 0.0, "strongest_sector_chg": strongest,
+                        "mild_chg_low": dyn_min_chg(cfg, strongest, "mild_chg_low")}
+            pages = max(1, int(cfg.get("market.member_backup_pages", 1) or 1))
+            # 同花顺是另一套站点：30 个行业各拉一页会触发反爬，也拖慢降级路径。
+            # 只取排名最前的几个行业当观察池，够给用户看热度方向即可。
+            cap_n = max(1, int(cfg.get("market.member_backup_top_sectors", 10) or 10))
+            sectors = sectors[:cap_n]
+            utils.tell(io, f"  ⚠️  板块排名来自同花顺备源（无东财板块代码），成分股改用同花顺"
+                          f"行业页前 {cap_n} 个行业 × 每行业首 {pages * 20} 只（降级观察样本，"
+                          "不产生可买、不写次日计划）")
         # 温和票的定义跟选股窗口对齐：窗口降到 2.5% 而结构分还按 3% 数，
         # 会把真正有温和票的板块当成「无温和票」剔出去。
         mild_low = dyn_min_chg(cfg, strongest, "mild_chg_low")
@@ -531,16 +551,18 @@ class Screener:
                     tracer.note(f"多元化替换：{dropped['name']}（无温和票）→ {cand['name']}"
                                 f"（温和票 {cand['mild_n']} 只，排名 {cand.get('rank')}≤{min_rank}）")
 
-        # 影子池：本次近榜板块留给次日 +18
+        # 影子池：本次近榜板块留给次日 +18（降级样本是 881xxx 代码，不混进影子池）
         near = int(c("shadow_near_rank", 6))
-        save_shadow(cfg, qualified[:near])
+        if not degraded:
+            save_shadow(cfg, qualified[:near])
 
         max_chg = max([t.get("chg") or 0 for t in top], default=0.0)
         if tracer:
             tracer.note(f"板块综合排序：候选 {len(scored)} → 达标 {len(qualified)} → TOP{len(top)}"
                         f"（最强涨幅 {max_chg:.2f}%）")
         return {"top": top, "qualified": qualified, "scored": scored, "max_sector_chg": max_chg,
-                "strongest_sector_chg": strongest, "mild_chg_low": mild_low}
+                "strongest_sector_chg": strongest, "mild_chg_low": mild_low,
+                "degraded": degraded}
 
     # ============================================================== 第 2 步
     def screen_tier(self, sectors: List[dict], tier: str,
@@ -1033,6 +1055,7 @@ class Screener:
         step1 = self.rank_sectors(tracer, io=io)
         sectors = step1["top"]
         strongest = step1.get("strongest_sector_chg")
+        degraded = bool(step1.get("degraded"))
         eve_p = tier_params(TIER_EVE, cfg, strongest)
         result: Dict[str, Any] = {
             "at": utils.now().strftime("%Y-%m-%d %H:%M"), "scan_id": tracer.scan_id,
@@ -1045,7 +1068,12 @@ class Screener:
             "eve_window": [eve_p["min_chg"], eve_p["max_chg"]],
             "tier": None, "buyable": [], "watch": [], "near_miss": [], "eve": [],
             "candidates": [], "notes": [], "verdict": VERDICT_EMPTY,
+            "degraded": degraded,
         }
+        if degraded:
+            result["notes"].append(
+                "板块/成分股来自同花顺降级样本（每行业仅首屏成分股，无总市值）："
+                "本轮只做观察，不产生可买、不写次日计划")
         if not sectors:
             result["notes"].append("无板块通过硬门槛（排名≤8 且涨停≥2家 / 涨停1家+综合分≥60 / 无涨停+综合分≥70且排名≤12）")
             tracer.note(result["notes"][-1])
@@ -1057,6 +1085,10 @@ class Screener:
         cands, tier, notes = self.screen_with_downgrade(sectors, step1["max_sector_chg"], tracer,
                                                         strongest_sector_chg=strongest)
         result["tier"], result["notes"] = tier, notes
+        if degraded:
+            # tier/notes 是整包覆盖的，早先写进 result 的降级提示需补回。
+            result["notes"].append(
+                "降级样本：板块/成分股来自同花顺首屏，本轮不产生可买")
         logger_mod.get_logger("scan").info(
             "种子漏斗 %s | 板块TOP %d | 最强涨幅 %s%% | 档位 %s | 初筛 %d | %s",
             tracer.scan_id, len(sectors),
@@ -1067,6 +1099,17 @@ class Screener:
         utils.tell(io, "  ⏳ 汇总三档输出...")
         out = self.preflight_outputs(vf["passed"], tracer)
         watch_items = vf["soft"] + out["watch"]
+        if degraded and out["buyable"]:
+            # 降级样本绝不可买：runner.seed_plan 只看 result["buyable"]，
+            # 这里清零并把原候选并入观察，避免用「首屏 20 只」写次日计划。
+            result["notes"].append(
+                f"降级样本：{len(out['buyable'])} 只可买候选降为观察（不写次日计划）")
+            for ev in out["buyable"]:
+                ev["track"] = watch_pool.TRACK_WATCH
+                ev["degraded"] = True
+                ev["triggers"] = ev.get("triggers") or followthrough.trigger_conditions(ev, cfg)
+            watch_items = out["buyable"] + watch_items
+        out["buyable"] = [] if degraded else out["buyable"]
         finalize_candidates(vf["candidates"], vf["passed"],
                             {e.get("code") for e in out["dropped_buyable"]})
 
@@ -1124,6 +1167,7 @@ class Screener:
         step1 = self.rank_sectors(tracer, io=io)
         sectors = step1["top"]
         strongest = step1.get("strongest_sector_chg")
+        degraded = bool(step1.get("degraded"))
         threshold = int(cfg.get("winrate.buyable_threshold", 3))
         result: Dict[str, Any] = {
             "at": utils.now().strftime("%Y-%m-%d %H:%M"), "scan_id": tracer.scan_id,
@@ -1133,7 +1177,7 @@ class Screener:
             "winrate_threshold": threshold,
             "winrate_max": preflight.WINRATE_SCORE_MAX,
             "tier": None, "buyable": [], "watch": [], "candidates": [],
-            "notes": [], "verdict": VERDICT_EMPTY,
+            "notes": [], "verdict": VERDICT_EMPTY, "degraded": degraded,
         }
         if not sectors:
             result["notes"].append("无板块通过硬门槛")
@@ -1144,6 +1188,9 @@ class Screener:
         cands, tier, notes = self.screen_with_downgrade(sectors, step1["max_sector_chg"],
                                                         tracer, strongest_sector_chg=strongest)
         result["tier"], result["notes"] = tier, notes
+        if degraded:
+            result["notes"].append(
+                "降级样本：板块/成分股来自同花顺首屏，影子可买一律降为观察")
         vf = self.veto_filter(cands, sent, tracer, io=io)
 
         buyable, watch = [], []
@@ -1170,6 +1217,16 @@ class Screener:
                 watch.append(ev)
         buyable.sort(key=lambda e: (-e.get("winrate_score", -99),
                                     -(e.get("winrate_t3_prob") or 0)))
+        if degraded and buyable:
+            # 影子通道同样不给降级样本贴「可买」：分数保留在 candidates 里，
+            # 输出层降为观察并注明来源，避免被误读成当日可下单标的。
+            result["notes"].append(
+                f"降级样本：{len(buyable)} 只胜率可买候选降为观察（同花顺首屏成分股）")
+            for ev in buyable:
+                ev["track"] = watch_pool.TRACK_WATCH
+                ev["degraded"] = True
+            watch = buyable + watch
+            buyable = []
 
         result["buyable"] = buyable
         result["watch"] = watch

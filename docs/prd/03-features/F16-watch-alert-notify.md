@@ -8,6 +8,8 @@
 
 **2026-11 扩展（P1）**：种子邮件此前只含可买/观察/前夕，近失票「看到了但没进池」，用户误以为收到邮件即已纳入跟踪。现在 `seed-plan` 默认把近失写入 `近失观察轨`，并纳入价格跟踪；达到回踩条件同样发买点提醒。邮件/报告会明确标注「已入观察池」或「仅复盘」。
 
+**2026-11 扩展（P2）**：一轮扫描同时触发多只（例如持仓集中回撤）时，逐只发信会把收件箱刷成十几封、且每封都重复「不自动交易」的尾巴。现在**同一轮扫描的买点与卖点合并为一封摘要**：单条时主题仍直说「某某 回踩就绪/止损触发」，多条时主题为「盘中提醒 N 条（买点 a / 卖点 b）」，正文按买点、卖点分节逐条列出；`sent` / `sent_positions` 仍逐条返回，去重状态仍逐条记录，发信失败则整批不写 state、下一分钟重试。分通道结果（email/macos/bark）不影响该口径。
+
 与 F11 Out「不做进程内 cron」一致：调度走 **macOS launchd 外层**（同 F03 种子扫描方案 A），进程内只提供一次性扫描命令。
 
 ## 2. 用户故事 / 场景
@@ -16,8 +18,9 @@
 - 安装 launchd 任务后，盘中每分钟自动 `tea watch-alert`；某只回踩就绪 → 邮件提醒「600xxx 回踩就绪，请 eval/run」。  
 - 用户运行 `tea setup-email` 引导配置 163 发件/收件邮箱与授权码；或手动 `config set`。未配置则扫描静默跳过发信。  
 - 同一标的同一交易日只提醒一次（防刷屏）；次日可再次提醒。  
+- 一轮扫描有多只同时触线 → 只收一封摘要，正文分买点/卖点逐条列出。  
 - 按观察提醒买入后，持仓现价跌破止损 → 邮件「止损触发」，正文含成本/现价/浮亏/止损价，提示手动 `tea close`。  
-- 持仓触及止盈 → 邮件「止盈触发」；止损与止盈按不同条件分别去重（同日各最多一封）。  
+- 持仓触及止盈 → 邮件「止盈触发」；止损与止盈按不同条件分别去重（同日各最多一封）。止损还支持持续触发复提醒（`alert.position_stop_realert_min`，默认 30 分钟；0 = 当天只发一次）。  
 - 手动录入的持仓没写止损/止盈时，止损按 `position.fallback_sl_pct`（默认 3%）兜底，并在正文标注「默认止损」；关闭兜底则跳过并记入 `missing_levels`。  
 
 ## 3. 功能范围
@@ -35,9 +38,9 @@
   - **`stop_loss`**：现价 ≤ 止损价（优先读持仓 `stop`，缺失时按 `sl_pct` 反推，再缺失按 `position.fallback_sl_pct` 兜底）  
   - **`take_profit`**：现价 ≥ 止盈价（优先读持仓 `target`，缺失时按 `tp_pct` 反推）  
   - 同一根行情同时越线按**止损优先**，与 `followthrough._simulate_exit` 保守口径一致  
-- 邮件通知：SMTP（标准库 `smtplib`），收件人/发件人/SMTP 均在配置  
+- 邮件通知：SMTP（标准库 `smtplib`），收件人/发件人/SMTP 均在配置；**单轮买点+卖点合并为一封摘要**（单条时主题直说标的与条件，多条时含条数与小节）
 - 邮箱引导：`tea setup-email`（163 授权码步骤说明 + 测试邮件）；`tea setup-email --test` 仅测连通  
-- 去重状态：`data/watch_alert_state.json`（买点）与 `data/position_alert_state.json`（卖点），均按 `(date, code, condition)` 记录已发  
+- 去重状态：`data/watch_alert_state.json`（买点）与 `data/position_alert_state.json`（卖点），均按 `(date, code, condition)` 记录已发；卖点记录带 `sent_at`，止损超过复提醒间隔（`alert.position_stop_realert_min`）会再次发送并刷新时间  
 - 时段守卫：非交易日 / 非盘中（`timing.session_*`）→ 退出 0，不发信、不打行情（或仅打日志一行 skip）  
 - 结构化日志：`logs/tea.log` 记 `tea.alert` 扫描摘要  
 
@@ -67,7 +70,9 @@ Timing：交易日 + 盘中？ ─否→ exit 0（skip）
     ↓
 分别过滤 watch_alert_state / position_alert_state 当日已发
     ↓
-notify.send_alert → 更新对应 state → 写 tea.log
+买点 + 卖点合并为一封摘要（单条直说，多条分节）
+    ↓
+notify.send_alert → 逐条更新 state → 写 tea.log
 ```
 
 **边界**
@@ -80,6 +85,7 @@ notify.send_alert → 更新对应 state → 写 tea.log
 6. **与 F10 盘后 review 关系**：`review` 仍做收盘复核；本功能只管**盘中**提醒，不替代 `review`。  
 7. **持仓数据质量**：卖点只看 `capital_state.json` 里登记过的持仓；券商实盘已买卖但未 `pos-add` / `close` 的，系统看不到。没录止损时可用默认 3% 兜底，但正文会标注「默认止损」，不假装是原计划止损。  
 8. **同条件同日一封**：止损、止盈是两个独立条件；同日先触止损再触止盈会各发一封，不互相抑制。
+9. **合并摘要**：同一轮的多条买点/卖点合成一封；合并发信失败时整批记入 `failed` / `failed_positions`，不写任何 state，避免「邮件没收到但当天不再重试」。
 
 ## 5. 关键配置键
 
@@ -92,6 +98,8 @@ notify.send_alert → 更新对应 state → 写 tea.log
 | `seed.near_miss_to_watch` | `true` | 种子扫描后近失是否自动写入近失观察轨（同时影响邮件/报告措辞与价格跟踪） |
 | `alert.require_no_hard_veto` | `true` | pullback 模式下仍要求无硬否决 |
 | `alert.dedupe_per_day` | `true` | 同 code 同日同条件只发一封（买点/止损/止盈各自去重） |
+| `alert.position_stop_realert_min` | `30` | 止损持续触发复提醒间隔（分钟）；0 = 当天只发一次 |
+| `alert.position_target_realert_min` | `0` | 止盈复提醒间隔（分钟）；默认 0 = 当天只发一次 |
 | `alert.position_exit_enabled` | `true` | 是否扫描持仓卖点（观察池空也扫） |
 | `alert.position_fallback_stop` | `true` | 持仓没录止损时是否按默认止损兜底 |
 | `position.fallback_sl_pct` | `3.0` | 默认止损百分比（兜底用） |
@@ -132,9 +140,11 @@ notify.send_alert → 更新对应 state → 写 tea.log
 - [x] 观察池与持仓都为空：不打行情、不发信  
 - [x] 观察池为空但持仓非空：继续扫持仓卖点，不因池空早退  
 - [x] selftest：持仓跌破止损 → `stop_loss` 提醒；触及止盈 → `take_profit` 提醒  
-- [x] selftest：同日同条件去重；止损与止盈互不抑制  
+- [x] selftest：同日同条件去重；止损与止盈互不抑制
+- [x] selftest：止损超过 `alert.position_stop_realert_min` 后再次提醒并刷新 `sent_at`，随后重新进入冷却  
 - [x] selftest：持仓缺止损/止盈时默认止损兜底；关闭兜底后跳过并记 `missing_levels`  
 - [x] selftest：卖点发信失败不写 state；提醒后持仓仍在（不自动卖出）  
+- [x] selftest：两只同时触线只发 1 封摘要，正文含两只代码、含买点/卖点小节，主题含「N 条」  
 - [x] 发信失败写 ERROR，state 不 advance  
 - [x] launchd 安装脚本可加载 `com.tea.watch-alert`  
 - [x] 买点邮件正文含：代码、名称、轨道、条件类型、当前价、**建议挂单价**（乖离自适应纪律回踩；高乖离 MA20 仅参考；止损/止盈按挂单价重算）、**计划止盈路径 T+1/T+2/T+3**（挂单价→止盈价线性拆分；复盘对照，非概率；核心数字用【】强调）、分时、回撤、提示「请手动 eval/run，不自动下单」  

@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import logging
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, List
+from typing import Any, List, Optional
 
 from tea.config.config_store import Config
 from tea.core import logger as logger_mod, utils
+from . import health
 from tea.data.errors import MarketError
 from tea.data.fetcher import classify_error
 from tea.data.providers.base import IDataProvider, source_label
@@ -60,8 +62,43 @@ def _probe_one(provider: Any, fetcher: Any, timeout: float) -> dict:
     except Exception as exc:
         last = exc
     kind, hint = classify_error(last) if last is not None else ("http", "无响应")
-    return {"ok": False, "kind": kind, "hint": hint,
+    return {"ok": False, "kind": kind, "hint": hint, "method": method,
             "ms": int((time.time() - t0) * 1000)}
+
+
+def _probe_method(provider: Any) -> str:
+    """该源探活时实际会走的方法（与 `_probe_one` 的取法保持一致）。"""
+    return "quote" if _supports(provider, "quote") else "index_snapshot"
+
+
+def _probe_clist(cfg: Config, fetcher: Any, timeout: float) -> dict:
+    """探活东财 clist（板块排名/涨跌家数/资金流的唯一入口）。
+
+    它和报价接口不是同一套 WAF 口径：本机实测 ulist 通、clist 直接被掐断，
+    只探报价会把「板块排名必失败」漏过去，导致每轮白等重试再回退缓存。
+    clist 的失败常是单个 CDN 节点被掐：换一个节点再探一次，两个节点都不通
+    才判不可用（避免「一次失败封整轮」）。
+    """
+    params = {"pn": 1, "pz": 1, "po": 1, "np": 1, "fltt": 2, "invt": 2,
+              "fid": "f3", "fs": cfg.get("market.sector_fs"), "fields": "f12,f3",
+              "ut": "b2884a393a59ad64002292a3e90d46a5"}
+    url = cfg.get("market.clist_url")
+    base_host = (urllib.parse.urlsplit(url).netloc or "") if url else ""
+    hosts = [base_host] + [h for h in (cfg.get("market.cdn_hosts_quote") or [])
+                           if h and h != base_host]
+    last: dict = {"ok": False, "kind": "http", "hint": "无可用地址", "ms": 0}
+    tried = []
+    for host in hosts[:2]:
+        target = fetcher._swap_host(url, host) if host != base_host else url
+        out = fetcher.probe(target, params, timeout=timeout)
+        tried.append(host)
+        last = {"ok": out["ok"], "kind": out["kind"], "hint": out["hint"], "ms": out["ms"]}
+        if out["ok"]:
+            break
+        if out["kind"] in ("dns", "dns_hijack", "tls", "unsupported", "proxy"):
+            break  # 换节点救不回来的故障，不再白探第二个
+    last["tried"] = tried
+    return last
 
 
 def _probe_host(cfg: Config, fetcher: Any, host: str, timeout: float) -> dict:
@@ -113,6 +150,14 @@ class _Quiet:
             self._log = None
 
 
+def _clist_cooldown_sec(cfg: Config) -> float:
+    """clist 的跨进程冷却只挡 2 分钟（换节点/线路恢复后尽快重试）。"""
+    try:
+        return max(0.0, float(cfg.get("market.clist_cooldown_min", 2) or 0)) * 60.0
+    except (TypeError, ValueError):
+        return 120.0
+
+
 def _verdict(sources: dict) -> str:
     judged = {k: v for k, v in sources.items() if v.get("kind") != "unsupported"}
     total = len(judged) or 1
@@ -120,6 +165,9 @@ def _verdict(sources: dict) -> str:
     hijacked = [k for k, v in judged.items() if v.get("kind") == "dns_hijack"]
     if not failed:
         return "ok"
+    # 集体挂在代理上时，问题既不是 DNS 也不是源：单列出来，落地时也不记源冷却。
+    if all(v.get("kind") == "proxy" for v in judged.values() if not v.get("ok")):
+        return "proxy"
     if len(hijacked) >= 3:
         return "dns_blocked"
     if len(failed) * 2 >= total:
@@ -139,21 +187,53 @@ def probe_providers(cfg: Config, fetcher: Any, io: Any = None,
     pools = {k: list(cfg.get(f"market.{k}") or [])
              for k in ("cdn_hosts_quote", "cdn_hosts_kline")}
     t0 = time.time()
-    report: dict = {"sources": {}, "hosts": {}, "skipped": [],
-                    "verdict": "ok", "elapsed": 0.0}
+    report: dict = {"sources": {}, "hosts": {}, "endpoints": {}, "emd_clist": {},
+                    "skipped": [], "verdict": "ok", "elapsed": 0.0}
     if not providers:
         return report
+
+    # 冷却中的源/节点不必每分钟再撞一次（launchd 每分钟新进程，健康表落盘）。
+    # 只有「全都在冷却」时才破例重新探活——否则一次网络短断会让所有源冷却
+    # 半小时，期间谁也接不了手。破例是整轮的：clist / CDN 节点同样重探，
+    # 不留下「源已恢复、板块排名还读缓存」的半吊子状态。
+    probeable = [p for p in providers
+                 if _supports(p, "quote") or _supports(p, "index_snapshot")]
+    cooling = {p.name for p in probeable
+               if health.is_cooling(cfg, "sources", f"{p.name}|{_probe_method(p)}")}
+    all_cooling = bool(probeable) and len(cooling) >= len(probeable)
+    if all_cooling:
+        cooling = set()
+    clist_key = "eastmoney|clist"
+    clist_cooling = health.is_cooling(cfg, "endpoints", clist_key) and not all_cooling
 
     # 探测会撞上注定失败的源，不该在屏上刷「网络抖动…即将切换」，也不该按失败写
     # warning 日志——那是采集阶段的报信方式，这里由 _report 统一汇报。
     quiet = _Quiet(fetcher)
     try:
         with quiet, ThreadPoolExecutor(max_workers=6) as ex:
-            s_futs = {ex.submit(_probe_one, p, fetcher, timeout): p.name for p in providers}
+            s_futs = {}
+            for p in providers:
+                if p.name in cooling:
+                    report["sources"][p.name] = {
+                        "ok": False, "kind": "cooldown", "method": _probe_method(p),
+                        "hint": "冷却中", "ms": 0}
+                    continue
+                s_futs[ex.submit(_probe_one, p, fetcher, timeout)] = p.name
             h_futs = {}
             for pool, hosts in pools.items():
                 for h in hosts:
+                    if health.is_cooling(cfg, "hosts", h) and not all_cooling:
+                        report["hosts"].setdefault(pool, {})[h] = {
+                            "host": h, "ok": False, "kind": "cooldown",
+                            "hint": "冷却中", "ms": 0}
+                        continue
                     h_futs[ex.submit(_probe_host, cfg, fetcher, h, timeout)] = (pool, h)
+            c_fut = None
+            if clist_cooling:
+                report["emd_clist"] = {"ok": False, "kind": "cooldown",
+                                       "hint": "冷却中", "ms": 0}
+            else:
+                c_fut = ex.submit(_probe_clist, cfg, fetcher, timeout)
             for fut, name in s_futs.items():
                 try:
                     report["sources"][name] = fut.result()
@@ -167,13 +247,23 @@ def probe_providers(cfg: Config, fetcher: Any, io: Any = None,
                     kind, hint = classify_error(exc)
                     report["hosts"].setdefault(pool, {})[host] = {
                         "host": host, "ok": False, "kind": kind, "hint": hint, "ms": 0}
+            if c_fut is not None:
+                try:
+                    report["emd_clist"] = c_fut.result()
+                except Exception as exc:
+                    kind, hint = classify_error(exc)
+                    report["emd_clist"] = {"ok": False, "kind": kind, "hint": hint, "ms": 0}
     finally:
         quiet.restore()
 
     report["verdict"] = _verdict(report["sources"])
     # unsupported 只是「这家没这个接口」，不是故障，也不该熔断——链上本来就会静默跳过。
+    # proxy 是本地代理不通，不是源的问题：同样不熔断，否则代理恢复后还得等冷却。
+    # 其余失败（reset/timeout/http/dns）统一熔断：屏上写着「本次跳过」，不能嘴上跳过
+    # 身体还在每条报价上先撞一轮东财。冷却中的源保持熔断即可，不刷新冷却时间。
     report["skipped"] = [name for name, v in report["sources"].items()
-                         if not v.get("ok") and v.get("kind") in ("dns", "dns_hijack")]
+                         if not v.get("ok")
+                         and v.get("kind") not in ("unsupported", "tls", "proxy")]
     report["elapsed"] = round(time.time() - t0, 2)
     _report(io, report)
     return report
@@ -193,8 +283,13 @@ def _report(io: Any, report: dict) -> None:
     if not bad:
         utils.tell(io, f"  ✓ 数据源连通性正常（{n}/{n}{hint}）")
         return
+    proxy_failed = [k for k, v in bad.items() if v.get("kind") == "proxy"]
     for name, v in bad.items():
-        if v["kind"] == "dns_hijack":
+        if v["kind"] == "cooldown":
+            utils.tell(io, f"  · {source_label(name)} 冷却中（上次探测失败），本轮继续跳过")
+        elif v["kind"] == "proxy":
+            continue
+        elif v["kind"] == "dns_hijack":
             utils.tell(io, f"  ⏳ {source_label(name)} DNS 被劫持到保留网段（{v['hint']}），本次跳过")
         elif v["kind"] == "dns":
             utils.tell(io, f"  ⏳ {source_label(name)} 域名解析失败，本次跳过")
@@ -204,17 +299,31 @@ def _report(io: Any, report: dict) -> None:
             continue
         else:
             utils.tell(io, f"  ⏳ {source_label(name)} 探测失败（{v['hint']}），本次跳过")
-    if report["verdict"] == "down":
+    if proxy_failed:
+        utils.tell(io, f"  ⚠️  {len(proxy_failed)} 家源都卡在代理上（Clash/代理端口未开？），"
+                       "本次失败不计入源冷却，恢复后立即可用")
+    if report["verdict"] == "proxy":
+        utils.tell(io, "  ⚠️  本轮取数受代理拖累，可先关闭代理或清空 market.proxy_pool 再跑")
+    elif report["verdict"] == "down":
         utils.tell(io, f"  ⚠️  数据源大面积不可达（{n} 家中 {len(bad)} 家失败），"
                        f"疑似网络/DNS 问题{hint}")
     elif report["verdict"] == "partial":
         utils.tell(io, f"  · 数据源 {n - len(bad)}/{n} 可用{hint}，跳过 {len(skipped)} 家")
+    clist = report.get("emd_clist") or {}
+    if clist and not clist.get("ok"):
+        if clist.get("kind") == "cooldown":
+            utils.tell(io, "  · 东财 clist 短冷却中（2 分钟后自动重探），本轮板块/涨跌家数直接用缓存")
+        else:
+            utils.tell(io, "  · 东财 clist 不可用"
+                       f"（{clist.get('hint') or '请求失败'}），本轮板块/涨跌家数直接用缓存")
 
 
-def apply_probe(fetcher: Any, chain: Any, report: dict) -> None:
-    """把探测结论落地到本次会话：坏源熔断、坏节点排后。"""
+def apply_probe(fetcher: Any, chain: Any, report: dict,
+                cfg: Optional[Config] = None) -> None:
+    """把探测结论落地到本次会话，同时写跨进程健康表。"""
     if not report:
         return
+    cfg = cfg or getattr(fetcher, "cfg", None)
     for name in report.get("skipped") or []:
         for p in getattr(chain, "providers", None) or []:
             if p.name != name:
@@ -224,10 +333,27 @@ def apply_probe(fetcher: Any, chain: Any, report: dict) -> None:
                     chain._circuit_open.add((name, method))
             _LOG.warning("探测跳过数据源 name=%s reason=%s",
                          name, (report["sources"].get(name) or {}).get("hint"))
+    for name, v in (report.get("sources") or {}).items():
+        if cfg is None or v.get("kind") in ("unsupported", "cooldown", "proxy"):
+            continue
+        health.mark(cfg, "sources", f"{name}|{v.get('method') or 'quote'}",
+                    bool(v.get("ok")), reason=v.get("hint") or "")
     for pool in (report.get("hosts") or {}).values():
         for host, v in pool.items():
+            if v.get("kind") == "cooldown":
+                fetcher._dead_hosts.add(host)  # 冷却中的节点同样先绕开
+                continue
+            if v.get("kind") == "proxy":
+                continue  # 代理不通，节点本身未必坏：不写死名单、不写冷却
             if not v.get("ok"):
                 fetcher._dead_hosts.add(host)
+            if cfg is not None:
+                health.mark(cfg, "hosts", host, bool(v.get("ok")),
+                            reason=v.get("hint") or "")
+    clist = report.get("emd_clist") or {}
+    if cfg is not None and clist and clist.get("kind") not in ("cooldown", "proxy"):
+        health.mark(cfg, "endpoints", "eastmoney|clist", bool(clist.get("ok")),
+                    reason=clist.get("hint") or "", ttl_sec=_clist_cooldown_sec(cfg))
 
 
 def probe_and_apply(cfg: Config, market: Any, io: Any = None) -> dict:
@@ -256,7 +382,12 @@ def probe_and_apply(cfg: Config, market: Any, io: Any = None) -> dict:
             fetcher.stats[k] = v
         if hasattr(fetcher, "log"):
             del fetcher.log[log_len:]
-    apply_probe(fetcher, chain, report)
+    apply_probe(fetcher, chain, report, cfg)
+    clist = report.get("emd_clist") or {}
+    setter = getattr(market, "set_clist_down", None)
+    if clist and callable(setter) and clist.get("kind") != "proxy":
+        # 代理故障不判 clist 死刑：代理一恢复本轮就该继续试，而不是继续读缓存。
+        setter(not clist.get("ok"))
     _LOG.info("采集前探测 verdict=%s skipped=%s elapsed=%.2fs",
               report.get("verdict"), ",".join(report.get("skipped") or []) or "-",
               report.get("elapsed") or 0.0)

@@ -10,9 +10,11 @@
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import time
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from typing import Any, ContextManager, List, Optional
 
 from tea.config.config_store import Config, load_config
@@ -27,6 +29,136 @@ from .providers.eastmoney import parse_quote as _parse_em_quote
 #: 板块磁盘缓存的文件 schema 版本。与 SECTOR_CACHE_VER（数据语义版）分开：
 #: 这个管落盘结构（外层 __version__ + data 包裹），不匹配时删缓存重拉。
 SECTOR_CACHE_SCHEMA_VERSION = 1
+
+
+def _parse_jqka_ztpool(js: dict, date: str) -> dict:
+    """同花顺涨停池响应 → 与东财 ztpool 同形（只取情绪公式要的两个字段）。"""
+    try:
+        status = int(js.get("status_code"))
+    except (TypeError, ValueError):
+        raise MarketError(f"同花顺涨停池返回异常: {str(js)[:80]}")
+    if status != 0:
+        raise MarketError(f"同花顺涨停池 status={status}")
+    data = js.get("data") or {}
+    total = int(utils.to_float((data.get("page") or {}).get("total"), 0) or 0)
+    max_boards = 0
+    for row in data.get("info") or []:
+        raw = str(row.get("high_days") or "")
+        m = re.search(r"(\d+)\s*板", raw)
+        if m:
+            max_boards = max(max_boards, int(m.group(1)))
+            continue
+        hv = int(utils.to_float(row.get("high_days_value"), 0) or 0)
+        if hv > 0:  # 196611 = 0x30003 → 3天3板（高低 16 位各存一半）
+            max_boards = max(max_boards, hv >> 16, hv & 0xFFFF)
+    return {"limit_up_count": total, "max_boards": max_boards or None,
+            "date": date, "ok": True, "source": "10jqka"}
+
+
+#: 同花顺与东财行业名不完全一致（如 机场航运 vs 航空机场）；只登记已确认的对照，
+#: 不做模糊猜测——猜错会让一只票套上另一个板块的排名。
+SECTOR_NAME_ALIASES = {
+    "机场航运": "航空机场",
+    "航空机场": "机场航运",
+}
+
+
+def sector_name_key(name: str) -> str:
+    """板块名归一：去空白、去尾部 Ⅱ/Ⅲ 罗马分级（东财细分行业常见）。"""
+    n = re.sub(r"\s+", "", str(name or ""))
+    return re.sub(r"(Ⅲ|Ⅱ|III|II)$", "", n)
+
+
+def sector_names_match(a: str, b: str) -> bool:
+    ka, kb = sector_name_key(a), sector_name_key(b)
+    if not ka or not kb:
+        return False
+    return (ka == kb or SECTOR_NAME_ALIASES.get(ka) == kb
+            or SECTOR_NAME_ALIASES.get(kb) == ka)
+
+
+def parse_ths_sector_table(text: str) -> List[dict]:
+    """解析同花顺行业一览表（GBK 页面）→ 与东财板块排名同形。
+
+    页面按涨跌幅降序只渲染前 50 个行业，正好覆盖「排名 ≤30」的判定需求；
+    家数/净流入等字段齐全，但没有东财 BK 代码（同花顺用 881xxx）。
+    """
+    body = str(text or "").split("<tbody>", 1)[-1].split("</tbody>", 1)[0]
+    out: List[dict] = []
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S):
+        cells = [re.sub(r"<[^>]+>", "", c).replace("&nbsp;", " ").strip()
+                 for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+        if len(cells) < 8:
+            continue
+        chg = utils.to_float(cells[2].replace("%", "").replace("+", ""))
+        if chg is None:
+            continue
+        code = re.search(r"/thshy/detail/code/(\d+)/", row)
+        out.append({
+            "bk": code.group(1) if code else "",
+            "name": cells[1],
+            "chg": chg,
+            "up_n": int(utils.to_float(cells[6].replace(",", ""), 0) or 0),
+            "down_n": int(utils.to_float(cells[7].replace(",", ""), 0) or 0),
+        })
+    out.sort(key=lambda x: x["chg"], reverse=True)
+    for i, s in enumerate(out, 1):
+        s["rank"] = i
+        s["source"] = "10jqka"
+    return out
+
+
+def _parse_yi(text: str) -> Optional[float]:
+    """把同花顺的「41.91亿 / 1.2万亿 / 5300万 / --」统一成「亿」。"""
+    s = str(text or "").replace(",", "").replace(" ", "")
+    m = re.search(r"(-?\d+(?:\.\d+)?)\s*(万亿|亿|万)?", s)
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2)
+    if unit == "万亿":
+        val *= 10000.0
+    elif unit == "万":
+        val /= 10000.0
+    return val
+
+
+def parse_ths_member_table(text: str) -> List[dict]:
+    """解析同花顺行业详情页第一屏成分股 → 与东财成员同形的降级样本。
+
+    页面按涨幅降序渲染，一页 20 只。表头：序号/代码/名称/现价/涨跌幅/涨跌/
+    涨速/换手/量比/振幅/成交额/流通股/流通市值/市盈率。这里只取
+    code/name/chg/turnover/流通市值：没有总市值、也不是全量成员，
+    只能当观察样本，不能参与可买判定。
+    """
+    body = str(text or "").split("<tbody>", 1)[-1].split("</tbody>", 1)[0]
+    out: List[dict] = []
+    seen = set()
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S):
+        cells = [re.sub(r"<[^>]+>", "", c).replace("&nbsp;", " ").strip()
+                 for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+        if len(cells) < 5:
+            continue
+        code = utils.norm_code(cells[1])
+        if len(code) != 6 or not code.isdigit() or code in seen:
+            continue
+        chg = utils.to_float(cells[4].replace("%", "").replace("+", ""))
+        if chg is None:
+            continue
+        seen.add(code)
+        out.append({
+            "code": code,
+            "name": cells[2],
+            "chg": chg,
+            "turnover": (utils.to_float((cells[7] if len(cells) > 7 else "").replace("%", ""))
+                         if len(cells) > 7 else None),
+            "cap_yi": _parse_yi(cells[12]) if len(cells) > 12 else None,
+            "source": "10jqka",
+        })
+    out.sort(key=lambda x: x["chg"], reverse=True)
+    for i, m in enumerate(out, 1):
+        m["rank"] = i
+    return out
 
 
 class Market:
@@ -51,6 +183,15 @@ class Market:
         # 种子扫描据此给用户醒目告警，避免拿昨天的板块排序选今天的股。
         self.sector_stale = False
         self.fund_flow_stale = False
+        # 探测判定东财 clist 本轮不可用（板块排名/涨跌家数/资金流共用）：为 True 时
+        # 有磁盘缓存就直接读，不再花 3s×N 撞一次注定被拒的接口。
+        self.clist_down = False
+        #: 本次板块排名来自同花顺备源（东财 clist 不可用）。排名是实时的，但没有
+        #: 东财 BK 代码、只有前 50 个行业——选股不能拿它拉成分股，需降级处理。
+        self.sector_degraded = False
+
+    def set_clist_down(self, down: bool) -> None:
+        self.clist_down = bool(down)
 
     # -------------------------------------------------- clist 翻页
     def _retry_scope(self, key: str, default: int) -> "ContextManager[Any]":
@@ -59,6 +200,21 @@ class Market:
         if scope is None:
             return nullcontext()
         return scope(int(self.cfg.get(f"market.{key}", default) or default))
+
+    @contextmanager
+    def _emd_scope(self, retry_key: str, default: int = 1):
+        """东财独家接口的短预算：少重试 + clist 专用超时。
+
+        这些接口都有磁盘兜底，失败一次就该让位给缓存；沿用全局 8s×3 次
+        只是让每分钟的扫描白等十几秒。
+        """
+        with ExitStack() as stack:
+            stack.enter_context(self._retry_scope(retry_key, default))
+            wt = getattr(self.f, "with_timeout", None)
+            if wt is not None:
+                seconds = float(self.cfg.get("market.eastmoney_clist_timeout_sec", 3.0) or 3.0)
+                stack.enter_context(wt(seconds))
+            yield
 
     def stats_line(self) -> str:
         """一行网络摘要：能报源命中就报，否则回落抓取器的统计行。
@@ -172,18 +328,33 @@ class Market:
             if hit:
                 self.f.stats["cache_hits"] += 1
                 return hit
-        # 板块排名直接影响选股（种子扫描第 1 步按它排序），必须尽量实时：
-        # 先实时取数，失败才回退磁盘兜底并标注 self.sector_stale。旧逻辑是「磁盘
-        # 缓存优先于实时」，24h 内都不重拉，等于拿昨天的板块排序选今天的股。
-        try:
-            # 板块排名是选股的根，且东财独家无备源：重试要覆盖整条 quote 节点池，
-            # 别因为只试前两个节点就把第三个（常是可用的 push2delay）漏掉。
-            with self._retry_scope("sector_retries", 3):
-                sectors = self._fetch_sector_ranking()
-        except MarketError as exc:
+        if self.clist_down:
+            # 备源是实时数据，比可能停留在昨日的磁盘缓存更贴近当前盘面：
+            # 先花一次短请求试同花顺，拿不到再退磁盘。
+            backup = self._try_sector_backup()
+            if backup is not None:
+                return self.cache.put(key, backup)
             disk = self._sector_disk_load()
             if disk is not None:
                 self.sector_stale = True
+                self.sector_degraded = False
+                logger_mod.get_logger("data").info(
+                    "板块排名：东财 clist 本轮不可用，直接使用磁盘缓存")
+                return self.cache.put(key, [{**s, "stale": True} for s in disk])
+        # 板块排名直接影响选股（种子扫描第 1 步按它排序），必须尽量实时：
+        # 先实时取数，失败才回退备源/磁盘兜底并标注 self.sector_stale。旧逻辑是「磁盘
+        # 缓存优先于实时」，24h 内都不重拉，等于拿昨天的板块排序选今天的股。
+        try:
+            with self._emd_scope("sector_retries", 1):
+                sectors = self._fetch_sector_ranking()
+        except MarketError as exc:
+            backup = self._try_sector_backup()
+            if backup is not None:
+                return self.cache.put(key, backup)
+            disk = self._sector_disk_load()
+            if disk is not None:
+                self.sector_stale = True
+                self.sector_degraded = False
                 logger_mod.get_logger("data").warning("板块排名实时取数失败，回退磁盘缓存：%s", exc)
                 # 逐条打上 stale 标记：这些排名来自磁盘（可能是昨日收盘），下游
                 # 共振评分看到标记后会把「板块强度」维度归零，避免用旧排名给假分。
@@ -191,6 +362,7 @@ class Market:
             raise
         self._sector_disk_save(sectors)
         self.sector_stale = False
+        self.sector_degraded = False
         return self.cache.put(key, sectors)
 
     def get_sector_fund_flow_top(self, force: bool = False,
@@ -204,8 +376,19 @@ class Market:
             if hit:
                 self.f.stats["cache_hits"] += 1
                 return hit[:topn]
+        if self.clist_down:
+            disk = self._kv_disk_load(
+                "sector_fund_flow",
+                float(self.cfg.get("market.sector_fund_flow_disk_cache_hours", 6.0)),
+            )
+            if disk is not None:
+                self.fund_flow_stale = True
+                cached = disk if isinstance(disk, list) else disk.get("sectors") or []
+                logger_mod.get_logger("data").info(
+                    "板块资金流：东财 clist 本轮不可用，直接使用磁盘缓存")
+                return self.cache.put(key, [{**s, "stale": True} for s in cached])[:topn]
         try:
-            with self._retry_scope("sector_fund_flow_retries", 3):
+            with self._emd_scope("sector_fund_flow_retries", 1):
                 rows = self._fetch_sector_fund_flow_top(topn)
         except MarketError as exc:
             disk = self._kv_disk_load(
@@ -273,6 +456,39 @@ class Market:
             s["rank"] = i
         return sectors
 
+    def _fetch_sector_ranking_backup(self) -> List[dict]:
+        """同花顺行业一览表兜底（GBK 页面，只渲染涨幅前 50 个行业）。"""
+        url = str(self.cfg.get("market.sector_backup_url") or "")
+        if not url:
+            raise MarketError("未配置板块排名备源地址")
+        get_text = getattr(self.f, "get_text", None)
+        if get_text is None:
+            raise MarketError("当前抓取器不支持文本抓取")
+        text = get_text(url, encoding="gbk", extra_headers={"Referer": url})
+        rows = parse_ths_sector_table(text)
+        if not rows:
+            raise MarketError("同花顺行业一览表无可解析行（页面结构可能已变）")
+        return rows
+
+    def _try_sector_backup(self) -> Optional[List[dict]]:
+        """东财 clist 不可用时试备源；拿到数据即置 sector_degraded。"""
+        if not bool(self.cfg.get("market.sector_backup_enabled", True)):
+            return None
+        try:
+            with self._emd_scope("sector_backup_retries", 1):
+                rows = self._fetch_sector_ranking_backup()
+        except Exception as exc:  # 备源是锦上添花，任何异常都不该盖住主流程
+            logger_mod.get_logger("data").warning("板块排名备源也失败：%s", exc)
+            return None
+        self.sector_degraded = True
+        self.sector_stale = False  # 备源是实时排名，不是昨日磁盘兜底
+        # 备源不落盘：它没有东财 BK 代码，混进磁盘缓存会让下次「东财恢复后
+        # 仍读不到成分股」的故障更隐蔽，也污染只有东财口径的评分样本。
+        logger_mod.get_logger("data").warning(
+            "板块排名改用同花顺备源（%d 个行业，仅覆盖涨幅前 50）：无东财 BK 代码，"
+            "成分股只能取同花顺行业页首屏降级样本", len(rows))
+        return rows
+
     def _sector_disk_load(self) -> Optional[List[dict]]:
         path = self.cfg.data_file("sector_cache_file")
         raw = utils.read_json(path)
@@ -330,12 +546,44 @@ class Market:
         for s in sectors:
             if s["bk"] == key or s["name"] == key:
                 return s
+        # 归一 + 已确认别名：东财「航空机场」与同花顺「机场航运」是同一行业。
+        for s in sectors:
+            if sector_names_match(s["name"], key):
+                return s
         for s in sectors:
             if key and (key in s["name"] or s["name"] in key):
                 return s
         return None
 
     # -------------------------------------------------- 3.4 板块成分股
+    def _fetch_sector_members_backup(self, code: str) -> List[dict]:
+        """同花顺行业详情页成分股（降级样本：默认只取第一页 20 只）。"""
+        first = str(self.cfg.get("market.member_backup_url") or "")
+        if not first:
+            raise MarketError("未配置成分股备源地址")
+        page_tmpl = str(self.cfg.get("market.member_backup_page_url") or first)
+        pages = max(1, int(self.cfg.get("market.member_backup_pages", 1) or 1))
+        get_text = getattr(self.f, "get_text", None)
+        if get_text is None:
+            raise MarketError("当前抓取器不支持文本抓取")
+        ref = first.format(code=code)
+        merged: List[dict] = []
+        seen = set()
+        for pn in range(1, pages + 1):
+            url = ref if pn == 1 else page_tmpl.format(page=pn, code=code)
+            text = get_text(url, encoding="gbk", extra_headers={"Referer": ref})
+            for m in parse_ths_member_table(text):
+                if m["code"] in seen:
+                    continue
+                seen.add(m["code"])
+                merged.append(m)
+        if not merged:
+            raise MarketError("同花顺行业详情页无可解析成分股（页面结构可能已变）")
+        merged.sort(key=lambda x: x["chg"], reverse=True)
+        for i, m in enumerate(merged, 1):
+            m["rank"] = i
+        return merged
+
     def get_sector_members(self, bk: str) -> List[dict]:
         key = f"members:{bk}"
         ttl = float(self.cfg.get("market.member_cache_sec", 600))
@@ -343,9 +591,22 @@ class Market:
         if hit:
             self.f.stats["cache_hits"] += 1
             return hit
+        # 非东财 BK 码（同花顺 881xxx）：没有 b:{bk} 可查，只能走行业详情页
+        # 的降级样本。默认 1 页 20 只，无总市值，仅供观察。
+        if not str(bk).startswith("BK"):
+            if not bool(self.cfg.get("market.member_backup_enabled", True)):
+                raise MarketError("成分股备源已关闭（market.member_backup_enabled=False）")
+            with self._retry_scope("member_backup_retries", 1):
+                wt = getattr(self.f, "with_timeout", None)
+                if wt is None:
+                    out = self._fetch_sector_members_backup(str(bk))
+                else:
+                    with wt(float(self.cfg.get("market.member_backup_timeout_sec", 5.0) or 5.0)):
+                        out = self._fetch_sector_members_backup(str(bk))
+            return self.cache.put(key, out)
         # 翻完整个板块。只取首页 100 只时，大板块（「机械设备」613 只）拿到的是涨幅
         # 前 100 名，而种子扫描要找的正是 3.0~5.5% 的温和票——它们全在前 100 名之外。
-        with self._retry_scope("member_retries", 2):
+        with self._emd_scope("member_retries", 2):
             diff = self._clist_all({
                 "po": 1, "np": 1, "fltt": 2, "invt": 2,
                 "fs": f"b:{bk}", "fields": self.cfg.get("market.member_fields"),
@@ -469,10 +730,15 @@ class Market:
         if hit:
             self.f.stats["cache_hits"] += 1
             return hit
+        if self.clist_down:
+            disk = self._kv_disk_load("breadth",
+                                      float(self.cfg.get("market.breadth_disk_cache_hours", 6.0)))
+            if disk is not None:
+                logger_mod.get_logger("data").info(
+                    "涨跌家数：东财 clist 本轮不可用，直接使用磁盘缓存")
+                return self.cache.put(key, {**disk, "stale": True})
         try:
-            # 涨跌家数同样是东财独家无备源，且第一个页面失败就整体失败：重试覆盖
-            # 整条 quote 节点池，避免漏掉可用的第三个节点而回退磁盘兜底。
-            with self._retry_scope("breadth_retries", 3):
+            with self._emd_scope("breadth_retries", 1):
                 out = self._compute_breadth()
         except MarketError as exc:
             # 东财 clist 间歇性 RemoteDisconnected：无备源，回退最近一次成功值。
@@ -573,6 +839,9 @@ class Market:
                 d = utils.compact_date(utils.prev_trading_day(cur))
                 out = self._ztpool_once(d)
         except MarketError as exc:
+            bak = self._ztpool_backup(d, asked)
+            if bak is not None:
+                return bak
             disk = self._kv_disk_load("ztpool",
                                       float(self.cfg.get("market.ztpool_disk_cache_hours", 6.0)))
             if disk is not None:
@@ -580,11 +849,43 @@ class Market:
                 return {**disk, "stale": True}
             raise
         # 只在成功时落兜底缓存：ok=False（坏令牌）的结果不能回退出去再误导下一次。
+        if not out.get("ok"):
+            # 东财 ztpool 坏令牌时接口回 rc=205 而不抛错，这里也要切备源，
+            # 否则「今天涨停 0 家」会被情绪公式当成真实数据去扣分。
+            bak = self._ztpool_backup(d, asked)
+            if bak is not None:
+                return bak
         if out.get("ok"):
             self._kv_disk_save("ztpool", out)
         # 得另拼一份：_ztpool_once 返回的是缓存对象，直接改它会把 fallback
         # 标记写回缓存，下一次同日请求就读到错的。
         return {**out, "fallback": out["date"] != asked}
+
+    def _ztpool_backup(self, d: str, asked: str) -> Optional[dict]:
+        """同花顺涨停池备源；失败返回 None，由调用方继续走磁盘缓存。"""
+        if not bool(self.cfg.get("market.ztpool_backup_enabled", True)):
+            return None
+        try:
+            raw = self.f.get_text(
+                self.cfg.get("market.ztpool_backup_url"),
+                {"page": 1, "limit": int(self.cfg.get("market.ztpool_page_size", 300)),
+                 "field": "199112,10,9001,330329,133,128",
+                 "filter": "HS,GEM2STAR", "order_field": "330329",
+                 "order_type": 0, "date": d},
+                encoding="utf-8",
+                extra_headers={"Referer": "https://data.10jqka.com.cn/",
+                               "User-Agent": "Mozilla/5.0"},
+            )
+            out = _parse_jqka_ztpool(json.loads(raw or "{}"), d)
+        except Exception as exc:
+            logger_mod.get_logger("data").warning(
+                "同花顺涨停池备源失败 date=%s: %s", d, exc)
+            return None
+        logger_mod.get_logger("data").info(
+            "涨停池改用同花顺备源 date=%s count=%s max_boards=%s",
+            d, out.get("limit_up_count"), out.get("max_boards"))
+        self._kv_disk_save("ztpool", out)
+        return {**out, "fallback": d != asked, "fallback_source": "10jqka"}
 
     def _ztpool_once(self, d: str) -> dict:
         key = f"ztpool:{d}"
@@ -632,13 +933,18 @@ class Market:
             "limit_up_count": 0, "member_total": None, "stock_rank": None,
             "stock_rank_pct": None, "up_ratio": None, "members": [],
             "stale": bool(getattr(self, "sector_stale", False)),
+            "degraded": bool(getattr(self, "sector_degraded", False)),
         }
         if not entry:
             return ctx
-        try:
-            members = self.get_sector_members(entry["bk"])
-        except MarketError:
-            members = []
+        # 备源（同花顺）的 bk 是 881xxx，不是东财板块代码；拿它去 clist 拉成分股
+        # 只会 404/空表，直接跳过，保留排名/涨幅/家数这些已有字段。
+        members: List[dict] = []
+        if str(entry.get("bk") or "").startswith("BK"):
+            try:
+                members = self.get_sector_members(entry["bk"])
+            except MarketError:
+                members = []
         try:
             sector_total = len(self.get_sector_ranking())
         except MarketError:
@@ -650,6 +956,7 @@ class Market:
             "members": members, "member_total": len(members) or None,
             "limit_up_count": count_limit_ups(members),
             "stale": bool(getattr(self, "sector_stale", False)),
+            "degraded": bool(getattr(self, "sector_degraded", False)),
         })
         if members:
             ups = sum(1 for m in members if (m["chg"] or 0) > 0)

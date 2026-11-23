@@ -11,6 +11,8 @@
   tea plan-clear           清除过期旧计划
   tea review               盘后复核（跟涨回填 + 观察池）
   tea watch-alert          盘中扫描观察池买点 + 持仓卖点 + 邮件提醒
+  tea alert-feed           菜单栏卖点提醒数据（查看 / 已读 / 测试）
+  tea menubar              macOS 菜单栏卖点提醒（安装 / 卸载 / 状态）
   tea status / weather / pos / trades / stats / weekly
   tea setup                配置向导（首次启动自动进入）
   tea setup-email          邮件提醒邮箱配置（163 SMTP）
@@ -29,13 +31,13 @@ from typing import List, Optional
 from tea import __version__
 from tea.analysis import followthrough as ft_mod, pricetrack, shadow_lab
 from tea.analysis.sentiment import clear_cache, format_weather, get_sentiment
-from tea.config import config_store, email_setup, notify_setup, onboarding, schedules
+from tea.config import config_store, email_setup, menubar_setup, notify_setup, onboarding, schedules
 from tea.config.config_store import Config, load_config
 from tea.core import logger as logger_mod, utils
 from tea.core.timing import Timing
 from tea.data import Market
 from tea.phases import IO
-from tea.portfolio import accumulator, plan as plan_mod, portfolio, trades as trades_mod, watch_pool
+from tea.portfolio import accumulator, alert_feed, plan as plan_mod, portfolio, trades as trades_mod, watch_pool
 from tea.reporting import seed_trace
 from tea.screening import gates, preflight, seed_report
 from . import runner
@@ -259,6 +261,34 @@ def cmd_watch_alert(args, cfg: Config) -> int:
         return 0
     failed = res.get("failed") or res.get("failed_positions")
     return 0 if not failed else 1
+
+
+def cmd_alert_feed(args, cfg: Config) -> int:
+    io = _io()
+    if args.path:
+        io.say(f"  提醒数据：{alert_feed.feed_path(cfg)}")
+        io.say(f"  已读记录：{alert_feed.ack_path(cfg)}")
+        return 0
+    if args.test:
+        feed = alert_feed.update_test(cfg)
+        io.say(f"  ✓ 已写入测试卖点提醒（当前 {len(feed.get('items') or [])} 条）")
+        io.say("  菜单栏应出现红色计数；确认后：tea alert-feed --ack 000000")
+        return 0
+    if args.ack or args.ack_all:
+        res = alert_feed.ack(cfg, codes=[args.ack] if args.ack else None,
+                             all_items=args.ack_all)
+        io.say(f"  已标记已读 {res['acked']} 条，剩余 {res['remaining']} 条")
+        return 0
+    feed = alert_feed.load_feed(cfg)
+    if args.json:
+        io.say(json.dumps(feed, ensure_ascii=False, indent=2))
+        return 0
+    io.say(alert_feed.format_feed(feed))
+    return 0
+
+
+def cmd_menubar(args, cfg: Config) -> int:
+    return menubar_setup.run(args.action or "status", cfg, _io())
 
 
 def cmd_watch(args, cfg: Config) -> int:
@@ -650,6 +680,7 @@ SUBMENUS = {
         ("4", "即时提醒通道（macOS / Bark）", ["setup-notify"]),
         ("5", "离线自测", ["selftest"]),
         ("6", "launchd 健康检查", ["launchd", "doctor"]),
+        ("7", "菜单栏卖点提醒（安装/重装）", ["menubar", "install"]),
     ],
 }
 
@@ -1014,6 +1045,19 @@ def build_parser() -> argparse.ArgumentParser:
     wa.add_argument("--force", action="store_true",
                     help="忽略时段/开关守卫（仅演练，仍会发信若已配邮箱）")
     wa.set_defaults(func=cmd_watch_alert)
+
+    af = sub.add_parser("alert-feed", help="菜单栏卖点提醒数据（查看 / 已读 / 测试）")
+    af.add_argument("--path", action="store_true", help="打印数据文件路径")
+    af.add_argument("--json", action="store_true", help="输出原始 JSON")
+    af.add_argument("--ack", metavar="CODE", help="按代码标记今日提醒已读")
+    af.add_argument("--ack-all", action="store_true", help="标记今日全部提醒已读")
+    af.add_argument("--test", action="store_true", help="写入一条测试提醒（验证菜单栏）")
+    af.set_defaults(func=cmd_alert_feed)
+
+    mb = sub.add_parser("menubar", help="macOS 菜单栏卖点提醒（安装 / 卸载 / 状态）")
+    mb.add_argument("action", nargs="?", default="status",
+                    choices=["install", "uninstall", "status"])
+    mb.set_defaults(func=cmd_menubar)
 
     wp = sub.add_parser("watch", help="观察池：查看 / 复核 / 纳入 / 剔除")
     wp.add_argument("--review", action="store_true", help="执行盘后复核")

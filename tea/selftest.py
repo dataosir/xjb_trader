@@ -13,6 +13,7 @@ import io as io_mod
 import os
 import sys
 import tempfile
+import threading
 from typing import Any, Dict, List, Optional
 
 from .analysis import (expectancy as exp_mod, followthrough as ft_mod,
@@ -23,8 +24,8 @@ from .core import logger as logger_mod, paths, utils
 from .data import Market, MarketError, indicators
 from .data.fetcher import Fetcher
 from .core import notify as notify_mod
-from .portfolio import (plan as plan_mod, portfolio, position_alert as pos_alert_mod,
-                        watch_pool as wp_mod)
+from .portfolio import (alert_feed as alert_feed_mod, plan as plan_mod, portfolio,
+                        position_alert as pos_alert_mod, watch_pool as wp_mod)
 from .runtime import runner as runner_mod
 from .screening import gates, preflight, screener as screener_mod, seed_report, veto as veto_mod
 
@@ -379,6 +380,235 @@ def check_clist_paging(t: Suite, cfg: Config) -> None:
     t.eq("板块总数不是 3×100", len(sectors) % 100 != 0, True)
 
 
+_THS_SECTOR_HTML = """
+<html><body><table class="m-table">
+<thead><tr><th>序号</th><th>板块</th><th>涨跌幅</th><th>总市值</th><th>换手率</th>
+<th>涨跌额</th><th>上涨家数</th><th>下跌家数</th><th>领涨股</th><th>最新价</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><a href="/thshy/detail/code/881155/">银行</a></td><td>1.20%</td>
+<td>10万亿</td><td>0.3%</td><td>+0.09</td><td>20</td><td>8</td>
+<td><a>招商银行</a></td><td>36.10</td></tr>
+<tr><td>2</td><td><a href="/thshy/detail/code/881101/">煤炭开采加工</a></td><td>4.55%</td>
+<td>1.2万亿</td><td>1.1%</td><td>+0.52</td><td>18</td><td>5</td>
+<td><a>中国神华</a></td><td>41.20</td></tr>
+<tr><td>3</td><td><a href="/thshy/detail/code/881151/">机场航运</a></td><td>2.10%</td>
+<td>8000亿</td><td>0.8%</td><td>+0.21</td><td>10</td><td>9</td>
+<td><a>上海机场</a></td><td>36.50</td></tr>
+</tbody></table></body></html>
+"""
+
+
+_THS_MEMBER_HTML = """
+<html><body><table class="m-table">
+<thead><tr><th>序号</th><th>代码</th><th>名称</th><th>现价</th><th>涨跌幅(%)</th>
+<th>涨跌</th><th>涨速(%)</th><th>换手(%)</th><th>量比</th><th>振幅(%)</th>
+<th>成交额</th><th>流通股</th><th>流通市值</th><th>市盈率</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>601088</td><td>中国神华</td><td>41.20</td><td>2.15%</td><td>0.87</td>
+<td>0.10%</td><td>1.02%</td><td>1.10</td><td>3.1%</td><td>9.8亿</td><td>198.7亿</td>
+<td>8000亿</td><td>12.4</td></tr>
+<tr><td>2</td><td>600111</td><td>北方稀土</td><td>25.31</td><td>6.32%</td><td>1.50</td>
+<td>0.12%</td><td>3.21%</td><td>1.10</td><td>5.6%</td><td>18.2亿</td><td>36.1亿</td>
+<td>912.3亿</td><td>45.2</td></tr>
+<tr><td>3</td><td>000983</td><td>山西焦煤</td><td>12.80</td><td>5.87%</td><td>0.71</td>
+<td>0.05%</td><td>2.30%</td><td>0.98</td><td>4.2%</td><td>6.1亿</td><td>58.4亿</td>
+<td>747.5亿</td><td>8.7</td></tr>
+<tr><td>4</td><td>600111</td><td>北方稀土</td><td>25.31</td><td>6.32%</td><td>1.50</td>
+<td>0.12%</td><td>3.21%</td><td>1.10</td><td>5.6%</td><td>18.2亿</td><td>36.1亿</td>
+<td>912.3亿</td><td>45.2</td></tr>
+<tr><td>5</td><td>600188</td><td>兖矿能源</td><td>14.20</td><td>1.02%</td><td>0.14</td>
+<td>0.01%</td><td>0.55%</td><td>0.9</td><td>1.8%</td><td>2.0亿</td><td>49.0亿</td>
+<td>--</td><td>--</td></tr>
+</tbody></table></body></html>
+"""
+
+
+class _BackupFetcher:
+    """clist 全挂、同花顺 HTML 可用的抓取器（板块排名 + 成分股备源）。"""
+
+    def __init__(self, html: str = _THS_SECTOR_HTML,
+                 member_html: str = _THS_MEMBER_HTML):
+        self.html = html
+        self.member_html = member_html
+        self.stats = {"requests": 0, "errors": 0, "cache_hits": 0}
+        self.json_calls: list = []
+        self.text_calls: list = []
+
+    def get_json(self, url, params, host_pool=None):
+        self.json_calls.append((url, dict(params)))
+        self.stats["requests"] += 1
+        self.stats["errors"] += 1
+        raise MarketError("clist 不可用（自测注入）")
+
+    def get_text(self, url, params=None, host_pool=None, encoding=None,
+                 extra_headers=None):
+        self.text_calls.append((url, encoding, extra_headers))
+        self.stats["requests"] += 1
+        if "/thshy/detail/" in str(url):
+            return self.member_html
+        return self.html
+
+
+def check_sector_backup(t: Suite, cfg: Config) -> None:
+    """板块排名备源：东财 clist 被 WAF 掐断时用同花顺行业一览表兜底。
+
+    同花顺页面是 GBK 的 HTML 表，口径也不同（881xxx、只有涨幅前 50）。备源
+    只提供排名参考：不写东财磁盘缓存、不冒充能拉成分股的东财板块。
+    """
+    from .data.market import parse_ths_sector_table, sector_name_key, sector_names_match
+
+    t.head("数据层 · 板块排名备源（同花顺行业一览表）")
+
+    rows = parse_ths_sector_table(_THS_SECTOR_HTML)
+    t.eq("备源解析行数", len(rows), 3)
+    t.eq("按涨幅重新排序", [s["name"] for s in rows], ["煤炭开采加工", "机场航运", "银行"])
+    t.eq("重排后名次连续", [s["rank"] for s in rows], [1, 2, 3])
+    t.eq("涨幅解析（去掉 % 号）", rows[0]["chg"], 4.55, tol=1e-6)
+    t.eq("涨/跌家数取对列", (rows[0]["up_n"], rows[0]["down_n"]), (18, 5))
+    t.eq("行业代码取自详情链接", rows[0]["bk"], "881101")
+    t.eq("来源标记为同花顺", rows[0]["source"], "10jqka")
+
+    t.ok("行业别名匹配（航空机场 ↔ 机场航运）",
+         sector_names_match("航空机场", "机场航运"))
+    t.eq("尾部罗马分级不计入板块名", sector_name_key("半导体Ⅱ"), "半导体")
+    t.ok("不同板块不误配", not sector_names_match("银行", "煤炭开采加工"))
+
+    cache_path = cfg.data_file("sector_cache_file")
+    before = None
+    if os.path.exists(cache_path):
+        with open(cache_path, "rb") as fh:
+            before = fh.read()
+
+    # ---- 探测已判 clist 不可用：仍然先试备源，拿得到就用实时排名（优于昨日磁盘）
+    bf = _BackupFetcher()
+    mk = Market(cfg, fetcher=bf)
+    mk.set_clist_down(True)
+    sec = mk.get_sector_ranking(force=True)
+    t.eq("clist 不可用 → 备源实时排名", [s["name"] for s in sec],
+         ["煤炭开采加工", "机场航运", "银行"])
+    t.ok("备源排名标记为降级（非磁盘 stale）",
+         mk.sector_degraded is True and mk.sector_stale is False,
+         f"degraded={mk.sector_degraded} stale={mk.sector_stale}")
+    t.ok("备源不走 clist", len(bf.json_calls) == 0, f"json_calls={len(bf.json_calls)}")
+    t.eq("备源请求声明 GBK", bf.text_calls[0][1] if bf.text_calls else None, "gbk")
+    t.ok("备源请求带 Referer",
+         (bf.text_calls[0][2] or {}).get("Referer", "").startswith("https://q.10jqka.com.cn"),
+         str(bf.text_calls[:1]))
+
+    after = None
+    if os.path.exists(cache_path):
+        with open(cache_path, "rb") as fh:
+            after = fh.read()
+    t.ok("备源结果不写东财磁盘缓存", after == before,
+         f"before={len(before or b'')}B after={len(after or b'')}B")
+
+    # ---- 实时 clist 失败：备源先于磁盘缓存接管
+    bf2 = _BackupFetcher()
+    mk2 = Market(cfg, fetcher=bf2)
+    sec2 = mk2.get_sector_ranking(force=True)
+    t.eq("实时失败 → 备源接管", sec2[0]["name"], "煤炭开采加工")
+    t.ok("实时失败走备源后标记降级", mk2.sector_degraded is True)
+
+    entry = mk2.find_sector("航空机场")
+    t.eq("别名能找到同花顺板块", (entry or {}).get("bk"), "881151")
+
+    json_before = len(bf2.json_calls)
+    ctx = mk2.sector_context({"industry": "航空机场", "code": "600009"})
+    t.eq("sector_context 认出备源板块", (ctx.get("found"), ctx.get("name")),
+         (True, "机场航运"))
+    t.eq("备源板块不拉成分股（881xxx 不是东财 bk）", len(ctx.get("members") or []), 0)
+    t.eq("不拿备源代码去撞 clist", len(bf2.json_calls), json_before)
+    t.ok("sector_context 透传降级标记", ctx.get("degraded") is True)
+
+    # ---- 成分股备源：881xxx 无东财 BK，改用同花顺行业详情页首屏 20 只
+    from .data.market import _parse_yi, parse_ths_member_table
+
+    members = parse_ths_member_table(_THS_MEMBER_HTML)
+    t.eq("成分页解析并去重", len(members), 4)
+    t.eq("成分页按涨幅降序", [m["code"] for m in members],
+         ["600111", "000983", "601088", "600188"])
+    t.eq("成分页名次连续", [m["rank"] for m in members], [1, 2, 3, 4])
+    t.eq("流通市值解析为亿", members[0]["cap_yi"], 912.3, tol=1e-6)
+    t.eq("缺市值填 None", members[-1]["cap_yi"], None)
+    t.eq("换手率去 % 号", members[0]["turnover"], 3.21, tol=1e-6)
+    t.eq("成分页来源标记", members[0]["source"], "10jqka")
+    t.eq("市值单位：万亿", _parse_yi("1.2万亿"), 12000.0, tol=1e-6)
+    t.eq("市值单位：万", _parse_yi("5300万"), 0.53, tol=1e-6)
+
+    bf3 = _BackupFetcher()
+    mk3 = Market(cfg, fetcher=bf3)
+    mem3 = mk3.get_sector_members("881101")
+    t.eq("881 代码走同花顺成分页", [m["code"] for m in mem3],
+         ["600111", "000983", "601088", "600188"])
+    t.eq("成分页请求地址按代码填充", bf3.text_calls[0][0],
+         "https://q.10jqka.com.cn/thshy/detail/code/881101/")
+    t.eq("成分页请求声明 GBK", bf3.text_calls[0][1], "gbk")
+    n_calls = len(bf3.text_calls)
+    mk3.get_sector_members("881101")
+    t.eq("成分页结果走内存缓存", len(bf3.text_calls), n_calls)
+
+    # ---- 种子扫描：降级日改用同花顺成分股，但只作观察样本
+    class _DegradedMarket:
+        sector_stale = False
+        sector_degraded = True
+
+        def __init__(self):
+            self.member_calls = 0
+
+        def get_sector_ranking(self):
+            return [{"bk": f"8811{i:02d}", "name": f"行业{i}", "chg": 4.55,
+                     "rank": i, "up_n": 18, "down_n": 5, "source": "10jqka"}
+                    for i in range(1, 13)]
+
+        def get_sector_members(self, bk):
+            self.member_calls += 1
+            # rank≤8 + 涨停≥2 → 过板块硬门槛；涨幅都不在温和窗内，避免触发预审。
+            return [
+                {"code": "600111", "name": "北方稀土", "chg": 10.0, "turnover": 3.2,
+                 "cap_yi": 912.3, "rank": 1},
+                {"code": "000983", "name": "山西焦煤", "chg": 10.0, "turnover": 2.3,
+                 "cap_yi": 747.5, "rank": 2},
+                {"code": "601088", "name": "中国神华", "chg": 2.15, "turnover": 1.0,
+                 "cap_yi": 8000.0, "rank": 3},
+            ]
+
+    dm = _DegradedMarket()
+    out = screener_mod.Screener(cfg, dm).rank_sectors(io=None)
+    t.eq("降级日只扫前 10 个行业（防同花顺反爬）", dm.member_calls, 10)
+    t.eq("降级标记透传", out.get("degraded"), True)
+    t.ok("降级样本仍给出观察板块", bool(out["top"]), str(out["top"]))
+    t.eq("备源日仍给出最强板块涨幅", out["strongest_sector_chg"], 4.55, tol=1e-6)
+
+    old_enabled = cfg.get("market.member_backup_enabled", True)
+    cfg.set("market.member_backup_enabled", False)
+    try:
+        dm_off = _DegradedMarket()
+        out_off = screener_mod.Screener(cfg, dm_off).rank_sectors(io=None)
+    finally:
+        cfg.set("market.member_backup_enabled", old_enabled)
+    t.eq("关闭成分股备源 → 不扫成分股", dm_off.member_calls, 0)
+    t.eq("关闭成分股备源 → TOP 为空", out_off["top"], [])
+    t.eq("关闭时仍透传降级", out_off.get("degraded"), True)
+
+    # 降级样本绝不变成可买：即使预审给出可买，seed_scan 也必须清零并入观察，
+    # 否则 runner.seed_plan 会拿「首屏 20 只」写次日计划。
+    sc = screener_mod.Screener(cfg, _DegradedMarket())
+    fake_ev = {"code": "600111", "name": "北方稀土", "total_score": 80.0,
+               "pass_threshold": 60.0, "price": 25.31, "triggers": [],
+               "sector": {"name": "行业1"}}
+    sc.preflight_outputs = lambda passed, tracer: {
+        "buyable": [dict(fake_ev)], "watch": [], "near_miss": [],
+        "dropped_buyable": [], "candidates": []}
+    res = sc.seed_scan(sent={"stance": "进攻", "allow_new": True, "score": 70.0,
+                             "index": {"point": 3200.0, "ma20": 3150.0,
+                                       "ma20_bias_pct": 1.59}},
+                       include_eve=False, write_trace=False)
+    t.eq("降级日绝不产出可买（不写计划）", res["buyable"], [])
+    t.ok("原可买候选降为观察", [w.get("code") for w in res["watch"]], ["600111"])
+    t.ok("降级原因写进 notes",
+         any("降级" in n for n in res.get("notes") or []), str(res.get("notes")))
+
+
 def check_disk_fallback(t: Suite, cfg: Config) -> None:
     """无备源/慢源接口的磁盘兜底：实时取数失败回退最近成功值。
 
@@ -617,8 +847,11 @@ def check_host_failover(t: Suite, cfg: Config) -> None:
     t.eq("成分股重试单独削到 member_retries", len(tries), member_retries)
     tries.clear()
     sector_retries = max(1, int(cfg.get("market.sector_retries", 3)))
+    # 本段只验东财重试预算；备源会额外发一次同花顺请求（另见板块排名备源检查）
+    mkt_no_backup = Market(Config({"market": {"sector_backup_enabled": False}}),
+                           fetcher=fetcher)
     try:
-        mkt.get_sector_ranking(force=True)
+        mkt_no_backup.get_sector_ranking(force=True)
     except MarketError:
         pass
     t.eq("板块排名重试覆盖整条 quote 节点池（sector_retries）", len(tries), sector_retries)
@@ -944,7 +1177,10 @@ def check_providers(t: Suite, cfg: Config) -> None:
     from .data.providers.netease import netease_code
 
     t.head("数据层 · 五源降级链")
-    ALL = ["eastmoney", "tencent", "sina", "netease", "ifeng"]
+    ALL = ["tencent", "sina", "eastmoney", "netease", "ifeng"]
+    # 生产默认已改成腾讯优先；下面几段验的是「主源挂了怎么接」的链机制，
+    # 用东财排头更好观察降级，与配置默认顺序无关。
+    EM_FIRST = ["eastmoney", "tencent", "sina", "netease", "ifeng"]
 
     # ---- 默认就该全开：只包东财一家的降级链等于没有降级
     t.eq("默认源列表全开五家",
@@ -1079,7 +1315,7 @@ def check_providers(t: Suite, cfg: Config) -> None:
         t.ok("指数两路 · 两路都挂才算真失败", True)
 
     mock = _MockSources(fail=("em_quote",))
-    chain = build_provider(cfg, mock, ALL)
+    chain = build_provider(cfg, mock, EM_FIRST)
     snap = chain.fetch_index_snapshot()
     t.eq("指数 · 内部兑得出数就不降级", chain.last_source.get("index_snapshot"), "eastmoney")
     t.eq("指数 · K 线兑出的点位", snap["point"], 3800.0, tol=1e-6)
@@ -1110,7 +1346,7 @@ def check_providers(t: Suite, cfg: Config) -> None:
 
     # ---- 命中统计：降级链到底有没接上，收尾要能一行说清
     mock = _MockSources(fail=("em_quote",))
-    chain = build_provider(cfg, mock, ALL)
+    chain = build_provider(cfg, mock, EM_FIRST)
     chain.fetch_quote("600519")
     chain.fetch_klines("600519")
     t.eq("源命中计数分源统计", dict(chain.source_hit_count),
@@ -1122,7 +1358,7 @@ def check_providers(t: Suite, cfg: Config) -> None:
     # ---- 切源提示：用户看到「改用腾讯」比看到「网络抖动」有信心
     mock = _MockSources(fail=("em_quote",))
     mock.show_progress = True                       # 真抓取器默认就是开的
-    chain = build_provider(cfg, mock, ALL)
+    chain = build_provider(cfg, mock, EM_FIRST)
     buf = io_mod.StringIO()
     with contextlib.redirect_stdout(buf):
         chain.fetch_quote("600519")
@@ -1145,7 +1381,7 @@ def check_providers(t: Suite, cfg: Config) -> None:
     # 同一家源连挂多条记录（回填/扫描几十条 K 线）：切源提示只报第一次，不逐条刷
     mock = _MockSources(fail=("em_kline",))
     mock.show_progress = True
-    chain = build_provider(cfg, mock, ALL)
+    chain = build_provider(cfg, mock, EM_FIRST)
     buf = io_mod.StringIO()
     with contextlib.redirect_stdout(buf):
         chain.fetch_klines("600519")
@@ -1169,7 +1405,7 @@ def check_providers(t: Suite, cfg: Config) -> None:
     # 重复（上层紧接着就说清了「谁挂了、改用谁」）。用户抄回来的日志里连刷 5 条
     # 「网络抖动，正在重试」就是这么来的，所以节流关掉也不得超过一条。
     tr = _FlakyChainTransport(cfg, alive=("qt.gtimg",))    # 东财全挂，腾讯接手
-    chain = build_provider(cfg, tr.f, ALL)
+    chain = build_provider(cfg, tr.f, EM_FIRST)
     buf = io_mod.StringIO()
     with contextlib.redirect_stdout(buf):
         q = chain.fetch_quote("600519")
@@ -1207,7 +1443,7 @@ def check_providers(t: Suite, cfg: Config) -> None:
 
     # ---- 指数报价通、东财 K 线挂：get_index 跨源走 K 线降级链补 MA20
     mock = _MockSources(fail=("em_kline",))
-    mkt = Market(cfg, fetcher=mock, provider=build_provider(cfg, mock, ALL))
+    mkt = Market(cfg, fetcher=mock, provider=build_provider(cfg, mock, EM_FIRST))
     idx = mkt.get_index()
     t.eq("指数 · 报价通 K 线挂仍不整包降级",
          mkt.provider.last_source.get("index_snapshot"), "eastmoney")
@@ -1271,6 +1507,115 @@ def check_providers(t: Suite, cfg: Config) -> None:
     mock = _MockSources()                          # requests=0 / errors=0 / 无命中
     chain = build_provider(cfg, mock, ALL)
     t.eq("零请求零命中的源摘要为空串", chain.provider_stats_line(), "")
+
+    # ---- 并行对冲：健康时只发一份；主源本会话失手后才并行问备源
+    def _seen_keys(m):
+        return [k for k, _, _ in m.seen]
+
+    mock = _MockSources()
+    chain = build_provider(cfg, mock, ALL)
+    chain.fetch_quote("600519")
+    t.eq("健康时报价只发一份（不对冲）", _seen_keys(mock).count("tencent_quote"), 1)
+    t.ok("健康时不会白白多问备源", "em_quote" not in _seen_keys(mock), str(mock.seen))
+    t.ok("健康时没有疑犯源", not chain._suspect, str(chain._suspect))
+
+    mock = _MockSources(fail=("tencent_quote",))
+    chain = build_provider(cfg, mock, ALL)
+    chain.fetch_quote("600519")
+    t.ok("主源失手记入疑犯", ("tencent", "quote") in chain._suspect, str(chain._suspect))
+    t.ok("对冲方法先不熔断（下次还能并行试）",
+         ("tencent", "quote") not in chain._circuit_open, str(chain._circuit_open))
+    t.eq("首轮仍按链顺序降级", chain.last_source.get("quote"), "sina")
+
+    mock.seen.clear()
+    got = chain.fetch_quote("600519")
+    keys = _seen_keys(mock)
+    t.ok("失手后的下一次并行问主备两家",
+         "tencent_quote" in keys and "em_quote" in keys, str(keys))
+    t.eq("对冲时备源先回有效数据就用备源", chain.last_source.get("quote"), "eastmoney")
+    t.eq("对冲结果仍正确", (got["code"], got["price"]), ("600519", _MT_PRICE))
+    t.ok("备源成功不留疑犯", ("eastmoney", "quote") not in chain._suspect)
+
+    class _P(IDataProvider):
+        def __init__(self, name, delay, price=1.0, fail=False):
+            super().__init__(None, None)
+            self.name = name
+            self._delay = delay
+            self._price = price
+            self._fail = fail
+            self.calls = 0
+
+        def fetch_quote(self, code):
+            self.calls += 1
+            import time as _time
+            _time.sleep(self._delay)
+            if self._fail:
+                raise MarketError(f"{self.name} 挂（自测）")
+            return {"code": code, "price": self._price}
+
+    p_fast, p_back = _P("tencent", 0.05, 10.0), _P("eastmoney", 0.0, 20.0)
+    chain = ChainedProvider([p_fast, p_back], cfg=cfg)
+    chain._suspect.add(("tencent", "quote"))
+    got = chain.fetch_quote("600519")
+    t.eq("宽限期内主源先回→仍用主源", got["price"], 10.0)
+    t.eq("主源按时回就不惊动备源", p_back.calls, 0)
+
+    p_bad, p_good = _P("tencent", 0.0, 10.0, fail=True), _P("eastmoney", 0.05, 20.0)
+    chain = ChainedProvider([p_bad, p_good], cfg=cfg)
+    chain._suspect.add(("tencent", "quote"))
+    got = chain.fetch_quote("600519")
+    t.eq("主源失败时备源顶上", got["price"], 20.0)
+    t.ok("主源失败仍留在疑犯（下轮继续对冲）",
+         ("tencent", "quote") in chain._suspect, str(chain._suspect))
+
+    chain = ChainedProvider([_P("tencent", 0.0, 10.0, fail=True),
+                             _P("eastmoney", 0.0, 20.0, fail=True)], cfg=cfg)
+    chain._suspect.add(("tencent", "quote"))
+    try:
+        chain.fetch_quote("600519")
+        t.ok("对冲两家都挂→报错", False)
+    except MarketError as exc:
+        t.ok("对冲两家都挂→报错", True)
+        t.ok("错误汇总列齐两家",
+             "tencent" in str(exc) and "eastmoney" in str(exc), str(exc))
+
+    # 关掉对冲：回到「失败即熔断」的老行为，不再每轮多发一份
+    cfg_off = Config({"market": {"hedge_enabled": False}})
+    p_off1, p_off2 = _P("tencent", 0.0, 10.0, fail=True), _P("eastmoney", 0.0, 20.0)
+    chain = ChainedProvider([p_off1, p_off2], cfg=cfg_off)
+    chain.fetch_quote("600519")
+    t.ok("关掉对冲→失败即熔断", ("tencent", "quote") in chain._circuit_open)
+    chain.fetch_quote("600519")
+    t.eq("关掉对冲→熔断后不再问主源", p_off1.calls, 1)
+
+    # ---- 代理故障不是源的锅：不熔断、不标疑犯，代理一恢复下一轮仍先问它
+    class _ProxyDown(_P):
+        def fetch_quote(self, code):
+            self.calls += 1
+            raise MarketError("ProxyError: Unable to connect to proxy "
+                              "HTTPConnection(host='127.0.0.1', port=7897)")
+
+    p_proxy, p_backup = _ProxyDown("tencent", 0.0), _P("eastmoney", 0.0, 20.0)
+    chain = ChainedProvider([p_proxy, p_backup], cfg=cfg)
+    got = chain.fetch_quote("600519")
+    t.eq("代理故障时照常降级到下家", got["price"], 20.0)
+    t.ok("代理故障不熔断源", ("tencent", "quote") not in chain._circuit_open,
+         str(chain._circuit_open))
+    t.ok("代理故障不标疑犯（不会触发无谓对冲）", not chain._suspect, str(chain._suspect))
+    chain.fetch_quote("600519")
+    t.eq("代理恢复前仍会先试主源（没被冷却）", p_proxy.calls, 2)
+
+    # ---- 抓取器超时/重试作用域是线程本地的：并行对冲两条分支互不踩踏
+    f = Fetcher(cfg)
+    seen: list = []
+    with f.with_timeout(1.5):
+        seen.append(f.effective_timeout)
+        th = threading.Thread(target=lambda: seen.append(f.effective_timeout))
+        th.start()
+        th.join()
+    t.eq("作用域内本线程看到临时超时", seen[0], 1.5)
+    t.eq("另一线程看不到本线程的超时覆盖", seen[1], f.timeout)
+    t.eq("作用域结束还原", f.effective_timeout, f.timeout)
 
 
 def check_sentiment(t: Suite, cfg: Config, mk: FakeMarket) -> dict:
@@ -1407,14 +1752,21 @@ def check_probe(t: Suite, cfg: Config) -> None:
     """
     import socket
     import ssl
+    import time
     import urllib.error
     import urllib.parse
 
+    from .data import health as health_mod
     from .data.fetcher import classify_error
     from .data.probe import _verdict, apply_probe, probe_and_apply, probe_providers
     from .data.providers import DEFAULT_SOURCES as ALL, build_provider
 
     t.head("数据层 · 采集前探活")
+    # 健康表是跨进程落盘的：上一轮自测留下的冷却会让本轮探测直接跳过，
+    # 这里清空并临时关闭冷却，保证探活用例独立。
+    old_cooldown = cfg.get("market.health_cooldown_min", 30)
+    health_mod.forget_all(cfg)
+    cfg.set("market.health_cooldown_min", 0)
 
     # ---- 故障分类：以前一律叫「网络抖动」，用户分不清该改配置还是等网络
     t.eq("gaierror → dns",
@@ -1432,6 +1784,66 @@ def check_probe(t: Suite, cfg: Config) -> None:
     t.eq("超时 → timeout", classify_error(TimeoutError("timed out"))[0], "timeout")
     t.eq("EOF/断连 → reset",
          classify_error(OSError("EOF occurred in violation of protocol"))[0], "reset")
+    t.eq("ProxyError 文案 → proxy",
+         classify_error(MarketError(
+             "请求失败(2次): https://x -> ProxyError: Unable to connect to proxy "
+             "HTTPConnection(host='127.0.0.1', port=7897): [Errno 61] Connection refused"))[0],
+         "proxy")
+    t.eq("全卡在代理上 → verdict=proxy",
+         _verdict({"a": {"ok": False, "kind": "proxy"},
+                   "b": {"ok": False, "kind": "proxy"}}), "proxy")
+
+    # ---- 代理端口探活：Clash 关了但 proxy_pool 还指着 7897 时，本次自动直连
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    alive_port = srv.getsockname()[1]
+    gone = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    gone.bind(("127.0.0.1", 0))
+    dead_port = gone.getsockname()[1]
+    gone.close()          # 端口空出来但没人监听：等价于 Clash 被关掉
+    try:
+        cfg_dead = Config({"market": {
+            "proxy_pool": [f"http://127.0.0.1:{dead_port}"],
+            "proxy_probe_timeout_sec": 0.3}})
+        buf = io_mod.StringIO()
+        with contextlib.redirect_stdout(buf):
+            f_dead = Fetcher(cfg_dead)
+        t.eq("不可达代理 → 本次直连", f_dead.proxies, [])
+        t.eq("被剔除的代理可查询", f_dead.proxy_down, [f"http://127.0.0.1:{dead_port}"])
+        t.ok("直连回退上屏提示", "不可达" in buf.getvalue() and "直连" in buf.getvalue(),
+             buf.getvalue().strip() or "（无输出）")
+
+        cfg_alive = Config({"market": {
+            "proxy_pool": [f"http://127.0.0.1:{alive_port}"],
+            "proxy_probe_timeout_sec": 0.3}})
+        f_alive = Fetcher(cfg_alive)
+        t.eq("存活代理继续使用", f_alive.proxies, [f"http://127.0.0.1:{alive_port}"])
+
+        cfg_noprobe = Config({"market": {
+            "proxy_pool": [f"http://127.0.0.1:{dead_port}"],
+            "proxy_probe_enabled": False}})
+        t.eq("探活可关闭（保留原代理池）", Fetcher(cfg_noprobe).proxies,
+             [f"http://127.0.0.1:{dead_port}"])
+    finally:
+        srv.close()
+
+    # 请求中途代理断了：CDN 节点不该被写进死名单（代理恢复后还能用）
+    f_err = Fetcher(cfg)
+    f_err.delay_after_error = 0.0
+    f_err.show_progress = False
+
+    def _proxy_boom(full_url, encoding=None, extra_headers=None):
+        raise OSError("Unable to connect to proxy http://127.0.0.1:7897")
+
+    f_err._do_get = _proxy_boom  # type: ignore[assignment]
+    try:
+        f_err.get_json("https://push2.eastmoney.com/api/qt/stock/get",
+                       {"secid": "1.000001"}, "cdn_hosts_quote")
+        t.ok("代理故障下请求报错", False)
+    except MarketError:
+        t.ok("代理故障下请求报错", True)
+    t.eq("代理故障不记坏节点", f_err._dead_hosts, set())
 
     # ---- 报告口径：没这个接口的源不算故障，也不该摊薄「大写不可达」的分母
     t.eq("全通 → ok", _verdict({"a": {"ok": True}, "b": {"ok": True}}), "ok")
@@ -1461,6 +1873,8 @@ def check_probe(t: Suite, cfg: Config) -> None:
                 raise urllib.error.URLError(socket.gaierror(8, "nodename nor servname provided"))
             if kind == "hijack":
                 raise OSError("connect to 198.10.0.5:443 failed")
+            if kind == "reset":
+                raise OSError("EOF occurred in violation of protocol")
             return _tencent_quote_text(str(full_url).split("q=")[-1])
 
     # 源只留「腾讯(通) + 网易(挂)」两家：探活对每家只发一次报价请求，而东财报价走
@@ -1495,6 +1909,73 @@ def check_probe(t: Suite, cfg: Config) -> None:
     t.ok("坏源写进熔断", ("netease", "quote") in chain._circuit_open, str(chain._circuit_open))
     t.ok("好源不被熔断", not any(k[0] == "tencent" for k in chain._circuit_open))
 
+    # ---- 代理故障落地：不熔断源、不写源/节点/clist 冷却，代理一恢复就能用
+    proxy_report = {
+        "sources": {"tencent": {"ok": False, "kind": "proxy", "hint": "代理不可用",
+                                "method": "quote", "ms": 3},
+                    "netease": {"ok": False, "kind": "proxy", "hint": "代理不可用",
+                                "method": "quote", "ms": 3}},
+        "skipped": [],
+        "hosts": {"cdn_hosts_quote": {
+            "push2.eastmoney.com": {"host": "push2.eastmoney.com", "ok": False,
+                                    "kind": "proxy", "hint": "代理不可用", "ms": 3}}},
+        "emd_clist": {"ok": False, "kind": "proxy", "hint": "代理不可用", "ms": 3},
+        "verdict": "proxy"}
+    cfg.set("market.health_cooldown_min", 30)
+    health_mod.forget_all(cfg)
+    pf5 = _ProbeFetcher({})
+    chain5 = build_provider(cfg, pf5, ["tencent", "netease"])
+    apply_probe(pf5, chain5, proxy_report)
+    t.ok("代理故障不熔断源", not chain5._circuit_open, str(chain5._circuit_open))
+    t.ok("代理故障不写源冷却",
+         not health_mod.is_cooling(cfg, "sources", "tencent|quote"))
+    t.ok("代理故障不写节点冷却/死名单",
+         not health_mod.is_cooling(cfg, "hosts", "push2.eastmoney.com")
+         and "push2.eastmoney.com" not in pf5._dead_hosts,
+         str(pf5._dead_hosts))
+    t.ok("代理故障不封 clist 端点",
+         not health_mod.is_cooling(cfg, "endpoints", "eastmoney|clist"))
+    cfg.set("market.health_cooldown_min", 0)
+    health_mod.forget_all(cfg)
+
+    # ---- 全部源都在冷却（系统性断网/死代理的遗留）→ 整轮破例重探，clist 不落下
+    cfg.set("market.health_cooldown_min", 30)
+    health_mod.forget_all(cfg)
+    health_mod.mark(cfg, "sources", "tencent|quote", False, reason="旧失败")
+    health_mod.mark(cfg, "sources", "netease|quote", False, reason="旧失败")
+    health_mod.mark(cfg, "endpoints", "eastmoney|clist", False, reason="旧失败")
+    pf6 = _ProbeFetcher({})
+    rep6 = probe_providers(cfg, pf6, io=None,
+                           chain=build_provider(cfg, pf6, ["tencent", "netease"]))
+    t.ok("全源冷却时破例重探（不再返回 cooldown）",
+         all(v.get("kind") != "cooldown" for v in rep6["sources"].values()),
+         str(rep6["sources"]))
+    t.ok("破例也覆盖 clist", rep6["emd_clist"].get("kind") != "cooldown",
+         str(rep6["emd_clist"]))
+    cfg.set("market.health_cooldown_min", 0)
+    health_mod.forget_all(cfg)
+
+    # ---- clist 单节点被掐 ≠ 接口不可用：换一个 CDN 节点再探
+    pf7 = _ProbeFetcher({"push2.eastmoney.com": "reset"})
+    rep7 = probe_providers(cfg, pf7, io=None,
+                           chain=build_provider(cfg, pf7, ["tencent"]))
+    t.ok("clist 首节点断连后换节点探通", rep7["emd_clist"].get("ok") is True,
+         str(rep7["emd_clist"]))
+    t.eq("clist 探活最多换 2 个节点", rep7["emd_clist"].get("tried"),
+         ["push2.eastmoney.com", "82.push2.eastmoney.com"])
+    cfg.set("market.health_cooldown_min", 30)
+    health_mod.forget_all(cfg)
+    pf8 = _ProbeFetcher({"push2.eastmoney.com": "reset", "82.push2.eastmoney.com": "reset"})
+    chain8 = build_provider(cfg, pf8, ["tencent"])
+    rep8 = probe_providers(cfg, pf8, io=None, chain=chain8)
+    apply_probe(pf8, chain8, rep8, cfg)
+    rec = (health_mod.load(cfg).get("endpoints") or {}).get("eastmoney|clist") or {}
+    t.ok("clist 失败只写短冷却（≤3 分钟，不跟源级 30 分钟）",
+         rec and float(rec.get("until") or 0) - time.time() <= 180, str(rec))
+    cfg.set("market.health_cooldown_min", 0)
+    health_mod.forget_all(cfg)
+
+    # ---- 提示文案：跳过与「网络抖动」分得开
     pf2 = _ProbeFetcher({"api.money.126.net": "dns"})
     chain2 = build_provider(cfg, pf2, ["tencent", "netease"])
     before = dict(pf2.stats)
@@ -1528,6 +2009,20 @@ def check_probe(t: Suite, cfg: Config) -> None:
     out = "\n".join(cap.lines)
     t.ok("跳过时报出是哪家、为什么", "网易" in out and "解析" in out, out.strip() or "（无输出）")
     t.ok("探活本身不刷「网络抖动」", "网络抖动" not in out, out)
+
+    # ---- 健康表：失败进冷却、成功即解除、落盘可跨进程复用
+    cfg.set("market.health_cooldown_min", old_cooldown)
+    health_mod.forget_all(cfg)
+    health_mod.mark(cfg, "hosts", "h.test", False, reason="probe fail")
+    t.ok("失败节点进入冷却", health_mod.is_cooling(cfg, "hosts", "h.test"))
+    cfg.set("market.health_cooldown_min", 0)  # 0 = 关闭冷却（永久不绕开）
+    health_mod.mark(cfg, "hosts", "h.test", False, reason="probe fail")
+    t.ok("冷却关闭后不再绕开", not health_mod.is_cooling(cfg, "hosts", "h.test"))
+    cfg.set("market.health_cooldown_min", old_cooldown)
+    health_mod.mark(cfg, "hosts", "h.test", True)
+    t.ok("成功后解除冷却", not health_mod.is_cooling(cfg, "hosts", "h.test"))
+    t.ok("健康表已落盘", os.path.exists(cfg.data_file("market_health_file")))
+    health_mod.forget_all(cfg)
 
 
 def check_identity(t: Suite, cfg: Config, mk: FakeMarket) -> dict:
@@ -2780,8 +3275,8 @@ def check_menu(t: Suite, cfg: Config) -> None:
               "followthrough", "trades", "stats", "weekly", "weekly-email", "retrospective",
               "__pos_add__", "__pos_rm__",
               "__confirm__", "__eval__", "config", "setup", "setup-email", "setup-notify",
-              "selftest", "launchd", "plan-clear"}
-    t.eq("30 项功能一个不少", sorted(set(all_argv)), sorted(expect))
+              "selftest", "launchd", "plan-clear", "menubar"}
+    t.eq("31 项功能一个不少", sorted(set(all_argv)), sorted(expect))
 
     # 时段→建议：每个时段都得有东西可做，且不超过四条（否则就又回到平铺）。
     real_now = utils.now
@@ -3431,7 +3926,7 @@ def check_onboarding(t: Suite, home: str) -> None:
          (False, False))
     t.eq("总资金已记入资金状态", portfolio.get_capital(cfg), 200000.0)
     t.eq("数据源降级链已写入", saved.get("market", {}).get("data_sources"),
-         ["eastmoney", "tencent", "sina", "netease", "ifeng"])
+         ["tencent", "sina", "eastmoney", "netease", "ifeng"])
 
     # 标记与幂等：同一份配置重新读起来也不能再弹向导
     t.ok("已打 initialized 标记", saved.get("meta", {}).get("initialized") is True)
@@ -3671,6 +4166,10 @@ def check_position_alert(t: Suite, c: Config, mk: FakeMarket) -> None:
         # ---- 观察池空也必须继续扫持仓
         res = runner_mod.watch_alert(cfg=c, market=mk, io=None, force=True)
         t.eq("观察池空仍发持仓提醒", len(res.get("sent_positions") or []), 1)
+        t.eq("卖点同步写入菜单栏 feed", res.get("feed_items"), 1)
+        feed = alert_feed_mod.load_feed(c)
+        feed_items = feed.get("items") or []
+        t.eq("feed 含止损标的", feed_items[0].get("code") if feed_items else None, TARGET)
         t.ok("state 已记录持仓提醒", pos_alert_mod.is_alert_sent(
             utils.today_str(), TARGET, pos_alert_mod.CONDITION_STOP, c))
         t.ok("提醒不等于卖出", portfolio.find_position(TARGET, c) is not None)
@@ -3681,6 +4180,41 @@ def check_position_alert(t: Suite, c: Config, mk: FakeMarket) -> None:
         t.eq("同日止损去重不再发", len(res2.get("sent_positions") or []), 0)
         t.eq("去重跳过 1 只", len(res2.get("skipped_positions") or []), 1)
         t.ok("去重后无新邮件", not sent_box)
+
+        # ---- 止损持续触发：超过复提醒间隔后再次发送，随后重新进入冷却
+        c.set("alert.position_stop_realert_min", 30)
+        state = pos_alert_mod.load_state(c)
+        for rec in state.get("sent", []):
+            if (rec.get("condition") == pos_alert_mod.CONDITION_STOP
+                    and rec.get("code") == TARGET):
+                rec["sent_at"] = (utils.now() - _dt.timedelta(minutes=31)).strftime(
+                    "%Y-%m-%d %H:%M:%S")
+        pos_alert_mod.save_state(state, c)
+        sent_box.clear()
+        res_re = runner_mod.watch_alert(cfg=c, market=mk, io=None, force=True)
+        t.eq("超过复提醒间隔再发", len(res_re.get("sent_positions") or []), 1)
+        t.ok("复提醒有邮件", bool(sent_box))
+        t.eq("复提醒不进去重跳过", len(res_re.get("skipped_positions") or []), 0)
+        res_re2 = runner_mod.watch_alert(cfg=c, market=mk, io=None, force=True)
+        t.eq("复提醒后重新冷却", len(res_re2.get("sent_positions") or []), 0)
+        t.eq("复提醒后计入冷却跳过", len(res_re2.get("skipped_positions") or []), 1)
+
+        # ---- 单次扫描合并一封摘要：两只同时触线 → 1 封邮件含两条
+        os.remove(state_path)
+        portfolio.add_manual_position("600999", "测试银行", 1000, 20.0, c, sl_pct=5.0)
+        mk.quotes[TARGET] = _quote(TARGET, TARGET_NAME, 9.30, -6.0, HOT_NAME,
+                                   high=9.50, low=9.20)
+        mk.quotes["600999"] = _quote("600999", "测试银行", 18.50, -7.5, "银行",
+                                     high=18.90, low=18.40)
+        sent_box.clear()
+        res_digest = runner_mod.watch_alert(cfg=c, market=mk, io=None, force=True)
+        t.eq("两只触线合并提醒", len(res_digest.get("sent_positions") or []), 2)
+        t.eq("合并后只发一封邮件", len(sent_box), 1)
+        body_digest = (sent_box[0].get("body") or "") if sent_box else ""
+        t.ok("摘要含两只标的", TARGET in body_digest and "600999" in body_digest)
+        t.ok("摘要含卖点小节", "卖点" in body_digest)
+        t.ok("摘要主题含条数", "2 条" in (sent_box[0].get("subject") or "") if sent_box else False)
+        portfolio.remove_position("600999", c)
 
         # ---- 发信失败不写 state（清掉 state 后重试同一条件）
         os.remove(state_path)
@@ -4397,6 +4931,7 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         mk = FakeMarket(c)
         check_raw_parsing(t, c)
         check_clist_paging(t, c)
+        check_sector_backup(t, c)
         check_disk_fallback(t, c)
         check_ztpool_fallback(t, c)
         check_host_failover(t, c)
@@ -4474,6 +5009,8 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         check_scan_at_persist(t, c)
         from tea.tests.checks.watch_pool import check_watch_track_prune
         check_watch_track_prune(t, c)
+        from tea.tests.checks.alert_feed import check_alert_feed
+        check_alert_feed(t, c)
         check_pricetrack(t, c, mk)
         check_watch_alert(t, c)
         check_position_alert(t, c, mk)

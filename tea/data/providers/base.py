@@ -10,12 +10,15 @@
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from tea.config.config_store import Config
 from tea.core import logger as logger_mod, utils
 from ..errors import MarketError
+from ..fetcher import is_proxy_error
 from ..indicators import ma, ma_slope_pct
 
 
@@ -238,6 +241,164 @@ class ChainedProvider(IDataProvider):
         #: 会话内已熔断的 (源, 方法)：东财 push2his 整池挂掉后，回填/扫描几十条 K 线
         #: 不应每条都再白等一轮重试才切腾讯——第一次失败后直接跳过后续同路请求。
         self._circuit_open: set = set()
+        #: 允许对冲的方法 / 参与对冲的源 / 时序参数。健康时只发一份请求，主源本会话
+        #: 失手过才在下一次同方法请求里并行问备源，避免每分钟先白等主源超时。
+        self._hedge_methods = set(cfg.get("market.hedge_methods") or []) if cfg else set()
+        self._hedge_sources = list(cfg.get("market.hedge_sources") or []) if cfg else []
+        self._hedge_enabled = bool(cfg.get("market.hedge_enabled", True)) if cfg else False
+        self._hedge_grace = float(cfg.get("market.hedge_grace_sec", 0.8) or 0.8) if cfg else 0.8
+        self._hedge_cap = float(cfg.get("market.hedge_max_sec", 4.0) or 4.0) if cfg else 4.0
+        self._hedge_retries = int(cfg.get("market.hedge_retries", 1) or 1) if cfg else 1
+        #: 本会话失手过的 (源, 方法)。这些是「疑犯」：不再一票否决地熔断，
+        #: 而是下次请求并行带上备源，谁先回有效数据用谁。
+        self._suspect: set = set()
+
+    # -------------------------------------------------- 并行对冲
+    def _record_failure(self, p: IDataProvider, method: str, exc: Exception) -> None:
+        """记一次源失败。对冲方法只标疑犯（下次对冲），其余照旧熔断。
+
+        代理故障例外：Clash 挂了时五家源会集体「失手」，若照样熔断/标疑犯，
+        代理恢复后本会话也没人可问了。只计入失败数，不动熔断与疑犯。
+        """
+        p.stats["failed"] += 1
+        self.stats["failed"] += 1
+        if is_proxy_error(exc):
+            return
+        if (self._hedge_enabled and method in self._hedge_methods
+                and p.name in self._hedge_sources):
+            self._suspect.add((p.name, method))
+        else:
+            self._circuit_open.add((p.name, method))
+
+    def _hedge_backup(self, method: str, primary: IDataProvider,
+                      idx: int) -> Optional[Tuple[int, IDataProvider]]:
+        """该方法本次是否该对冲；返回 (下标, 备源)，否则 None。"""
+        if not (self._hedge_enabled and method in self._hedge_methods):
+            return None
+        if primary.name not in self._hedge_sources:
+            return None
+        if (primary.name, method) not in self._suspect:
+            return None
+        for j in range(idx + 1, len(self.providers)):
+            q = self.providers[j]
+            if (q.name in self._hedge_sources
+                    and (q.name, method) not in self._circuit_open
+                    and self._supports(q, method)):
+                return j, q
+        return None
+
+    def _branch_call(self, p: IDataProvider, method: str, cap: float,
+                     retries: int, *args, **kwargs) -> Any:
+        """对冲分支的一次调用：本线程内的超时/重试预算，互不干扰。"""
+        fn = getattr(p, f"fetch_{method}")
+        with ExitStack() as stack:
+            stack.enter_context(p.timeout_scope(method))
+            wt = getattr(self.fetcher, "with_timeout", None)
+            if wt is not None:
+                # 对冲分支不能按主源的完整预算白等：收尾还有整条降级链要走。
+                stack.enter_context(wt(min(float(p.timeout_for(method)), cap)))
+            wr = getattr(self.fetcher, "with_retries", None)
+            if wr is not None:
+                stack.enter_context(wr(max(1, retries)))
+            return fn(*args, **kwargs)
+
+    def _try_hedged(self, method: str, primary_idx: int, backup_idx: int,
+                    *args, **kwargs) -> Tuple[Optional[Any], List[str], Optional[Tuple[str, Any]]]:
+        """主源 + 备源并行取数，先回有效数据者胜。
+
+        返回 (结果, 错误摘要, 空结果)。结果非 None 时调用方直接返回；为空结果
+        则调用方继续往后降级。宽限期内先只看主源（它 schema 更全），超过宽限期
+        或主源已失败才接受备源抢跑。
+        """
+        primary = self.providers[primary_idx]
+        backup = self.providers[backup_idx]
+        errors: List[str] = []
+        empty: Optional[Tuple[str, Any]] = None
+        grace = max(0.0, self._hedge_grace)
+        cap = max(grace + 0.2, self._hedge_cap)
+        deadline = time.time() + cap
+        primary_exc: Optional[Exception] = None
+
+        def src_of(fut) -> IDataProvider:
+            return primary if fut is f_primary else backup
+
+        ex = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hedge")
+        f_primary = ex.submit(self._branch_call, primary, method, cap,
+                              self._hedge_retries, *args, **kwargs)
+        f_backup = None
+        try:
+            # 宽限期只等主源：正常慢一点仍有更全的 schema，不该先被备源挤掉。
+            wait({f_primary}, timeout=grace, return_when=FIRST_COMPLETED)
+            need_backup = False
+            if f_primary.done():
+                try:
+                    first = f_primary.result()
+                except NotImplementedError:
+                    first = None
+                    need_backup = True
+                except Exception as exc:
+                    primary_exc = exc
+                    need_backup = True
+                else:
+                    need_backup = not _has_data(first, method)
+            else:
+                need_backup = True
+            if need_backup:
+                f_backup = ex.submit(self._branch_call, backup, method, cap,
+                                     self._hedge_retries, *args, **kwargs)
+
+            pending = {f for f in (f_primary, f_backup) if f is not None}
+            winner: Optional[Tuple[IDataProvider, Any]] = None
+            while pending:
+                done, pending = wait(pending, timeout=max(0.0, deadline - time.time()),
+                                     return_when=FIRST_COMPLETED)
+                if not done:
+                    for f in pending:
+                        p = src_of(f)
+                        errors.append(f"{p.name}: TimeoutError: 对冲 {cap:.1f}s 内未返回")
+                        self._record_failure(p, method, TimeoutError("对冲等待超时"))
+                    break
+                for f in done:
+                    p = src_of(f)
+                    try:
+                        res = f.result()
+                    except NotImplementedError:
+                        p.stats["skipped"] += 1
+                        self.stats["skipped"] += 1
+                        continue
+                    except Exception as exc:
+                        errors.append(f"{p.name}: {type(exc).__name__}: {exc}")
+                        self._record_failure(p, method, exc)
+                        if p is primary:
+                            primary_exc = exc
+                        continue
+                    if _has_data(res, method):
+                        winner = (p, res)
+                        break
+                    if empty is None:
+                        empty = (p.name, res)
+                if winner is not None:
+                    break
+
+            if winner is None:
+                return None, errors, empty
+            p_win, res = winner
+            p_win.stats["success"] += 1
+            self.stats["success"] += 1
+            self._suspect.discard((p_win.name, method))
+            self._mark(method, p_win.name)
+            if p_win is backup:
+                # 备源先回：把「主源不行了」说出来，别让用户以为链路一直健康。
+                # 对端就是正在供数的备源本身，提示里才说得出「改用 X」。
+                self._notify_fallback(primary, method,
+                                      primary_exc or MarketError("主源未在宽限期内返回有效数据"),
+                                      [backup] + self.providers[backup_idx + 1:])
+            logger_mod.get_logger("data").info(
+                "对冲命中 method=%s source=%s", method, p_win.name)
+            return res, errors, None
+        finally:
+            # 输家可能还卡在 socket 上：不等它，超时由分支自己的预算兜住。
+            ex.shutdown(wait=False, cancel_futures=True)
 
     # -------------------------------------------------- 降级
     def _supports(self, provider: IDataProvider, method: str) -> bool:
@@ -270,33 +431,51 @@ class ChainedProvider(IDataProvider):
     def _try_all(self, method: str, *args, **kwargs) -> Any:
         errors: List[str] = []
         empty: List[Tuple[str, Any]] = []
-        for idx, p in enumerate(self.providers):
+        idx = 0
+        while idx < len(self.providers):
+            p = self.providers[idx]
             circuit_key = (p.name, method)
             if circuit_key in self._circuit_open:
                 p.stats["skipped"] += 1
                 self.stats["skipped"] += 1
+                idx += 1
                 continue
-            fn = getattr(p, f"fetch_{method}", None)
-            if fn is None:
+            if not self._supports(p, method):
+                p.stats["skipped"] += 1
+                self.stats["skipped"] += 1
+                idx += 1
+                continue
+            hedge = self._hedge_backup(method, p, idx)
+            if hedge is not None:
+                backup_idx, _ = hedge
+                res, hedge_errors, hedge_empty = self._try_hedged(
+                    method, idx, backup_idx, *args, **kwargs)
+                errors.extend(hedge_errors)
+                if res is not None:
+                    return res
+                if hedge_empty is not None and not empty:
+                    empty.append(hedge_empty)
+                idx = backup_idx + 1
                 continue
             try:
                 with p.timeout_scope(method):
-                    res = fn(*args, **kwargs)
+                    res = getattr(p, f"fetch_{method}")(*args, **kwargs)
             except NotImplementedError:
                 # 这家没这个能力：不是故障，不进错误汇总，直接问下一家。
                 p.stats["skipped"] += 1
                 self.stats["skipped"] += 1
+                idx += 1
                 continue
             except Exception as exc:
-                self._circuit_open.add(circuit_key)
-                p.stats["failed"] += 1
-                self.stats["failed"] += 1
+                self._record_failure(p, method, exc)
                 errors.append(f"{p.name}: {type(exc).__name__}: {exc}")
                 self._notify_fallback(p, method, exc, self.providers[idx + 1:])
+                idx += 1
                 continue
             if _has_data(res, method):
                 p.stats["success"] += 1
                 self.stats["success"] += 1
+                self._suspect.discard((p.name, method))
                 self._mark(method, p.name)
                 if idx > 0 and errors:
                     logger_mod.get_logger("data").info(
@@ -304,6 +483,7 @@ class ChainedProvider(IDataProvider):
                         method, p.name, errors[-1].split(":")[0])
                 return res
             empty.append((p.name, res))
+            idx += 1
         if empty:
             # 响应合法但确实没有数据（停牌 / 新股还没 K 线）。单源时代这里返回的是
             # 空列表并照常缓存，不该因为多接了几家源就把「确实没有」升级成取数失败。

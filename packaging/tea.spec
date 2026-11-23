@@ -58,6 +58,7 @@ HIDDEN = [
     # 自测子包（按域拆分 check_*；编排仍在 selftest）
     "tea.tests",
     "tea.tests.checks",
+    "tea.tests.checks.alert_feed",
     "tea.tests.checks.followthrough",
     "tea.tests.checks.screening",
     "tea.tests.checks.reporting",
@@ -77,6 +78,7 @@ HIDDEN = [
     "tea.config.config_store",
     "tea.config.onboarding",
     "tea.config.email_setup",
+    "tea.config.menubar_setup",
     "tea.config.notify_setup",
     "tea.config.schedules",
     # 基础层
@@ -91,6 +93,7 @@ HIDDEN = [
     "tea.data.cache",
     "tea.data.errors",
     "tea.data.fetcher",
+    "tea.data.health",
     "tea.data.indicators",
     "tea.data.market",
     "tea.data.probe",
@@ -114,6 +117,7 @@ HIDDEN = [
     # 组合与台账
     "tea.portfolio",
     "tea.portfolio.accumulator",
+    "tea.portfolio.alert_feed",
     "tea.portfolio.plan",
     "tea.portfolio.portfolio",
     "tea.portfolio.position_alert",

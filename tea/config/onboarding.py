@@ -99,10 +99,10 @@ BOARD_ITEMS: List[Dict[str, str]] = [
 # 数据源降级链：顺序即优先级。开的源越多越抗单点故障，代价是主源真挂了的那次
 # 请求要多等几秒；一家都不通的概率则大幅下降。默认（选项 1）全开。
 SOURCE_PRESETS: List[Dict[str, Any]] = [
-    {"choice": "1", "title": "全部启用（东财→腾讯→新浪→网易/凤凰，最抗故障，默认）",
+    {"choice": "1", "title": "全部启用（腾讯→新浪→东财→网易/凤凰，最抗故障，默认）",
      "value": list(ALL_DATA_SOURCES)},
-    {"choice": "2", "title": "东财+腾讯+新浪（三家都有报价和 K 线，够用）",
-     "value": ["eastmoney", "tencent", "sina"]},
+    {"choice": "2", "title": "腾讯+新浪+东财（三家都有报价和 K 线，够用）",
+     "value": ["tencent", "sina", "eastmoney"]},
     {"choice": "3", "title": "仅东财（字段最全但单点，东财一抖整轮就失败）",
      "value": ["eastmoney"]},
 ]

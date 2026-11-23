@@ -275,6 +275,16 @@ def score_nine(quote: dict, ind: dict, sector: dict, sent: Optional[dict],
     # 昨日收盘数据——拿旧排名给今天选股打「板块强」是假分，所以 stale 时整维归零。
     if (sector or {}).get("stale"):
         s1, d1 = 0, "板块排名为昨日缓存（实时取数失败），不参与共振分"
+    elif (sector or {}).get("degraded"):
+        # 同花顺备源排名实时可比，但拿不到成员，涨停家数恒为 0——不拿它判
+        # 「不达标」，只按名次给半档，避免备源日选股被整维压死。
+        rank = (sector or {}).get("rank")
+        half_rank = int(c("sector_rank_half", 15))
+        if rank is not None and rank <= half_rank:
+            s1, d1 = 1, f"板块第 {rank} 名（同花顺备源，无涨停家数，按半档计）"
+        else:
+            s1 = 0
+            d1 = (f"板块第 {rank} 名（同花顺备源）不达标" if rank else "板块未识别")
     else:
         rank = (sector or {}).get("rank")
         zt = int((sector or {}).get("limit_up_count") or 0)

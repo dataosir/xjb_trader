@@ -19,14 +19,16 @@ CONFIG_ENV = paths.CONFIG_ENV
 HOME_ENV = paths.HOME_ENV
 CONFIG_NAME = paths.CONFIG_NAME
 
-#: 全部数据源（顺序即优先级），DEFAULTS 与旧配置迁移共用一份
-ALL_DATA_SOURCES = ["eastmoney", "tencent", "sina", "netease", "ifeng"]
+#: 全部数据源（顺序即优先级），DEFAULTS 与旧配置迁移共用一份。
+#: 腾讯/新浪排前：东财对部分网络（尤其代理出口）会直接掐断 clist/kline，
+#: 报价也偶发 reset；腾讯实测最稳，东财退到「字段最全的兜底」位。
+ALL_DATA_SOURCES = ["tencent", "sina", "eastmoney", "netease", "ifeng"]
 #: 单源时代的重试次数：链上只有东财时靠死磕硬撑，迁移到多源后没必要
 LEGACY_RETRIES = 4
 #: 迁移提示（两行，用 \n 内嵌）。内网只放通东财域名的用户被自动推上五源反而更慢
 #: （每次都要等东财超时再白试四家），所以第二行直接把退回单源的写法给出来。
 MIGRATION_NOTICE = (
-    "✓ 已自动启用 5 源降级（东财/腾讯/新浪/网易/凤凰），"
+    "✓ 已自动启用 5 源降级（腾讯/新浪/东财/网易/凤凰），"
     "可在 tea_config.json 里调整 market.data_sources\n"
     "  如你的网络只允许访问东财域名，可将 market.data_sources 改回 [\"eastmoney\"]"
 )
@@ -68,6 +70,9 @@ DEFAULTS: Dict[str, Any] = {
         "shadow_pool_file": "shadow_pool.json",
         "watch_alert_state_file": "watch_alert_state.json",
         "position_alert_state_file": "position_alert_state.json",
+        # 菜单栏卖点提醒：盘中扫描结果 + 已读集合（F19，macOS 菜单栏 App 读取）
+        "alert_feed_file": "alert_feed.json",
+        "alert_feed_ack_file": "alert_feed_ack.json",
         "weekly_email_state_file": "weekly_email_state.json",
         "winrate_email_state_file": "winrate_email_state.json",
         "seed_email_state_file": "seed_email_state.json",
@@ -75,6 +80,8 @@ DEFAULTS: Dict[str, Any] = {
         "winrate_scheduled_state_file": "winrate_scheduled_state.json",
         "launchd_stderr_state_file": "launchd_stderr_state.json",
         "ops_summary_state_file": "ops_summary_state.json",
+        # 数据源健康冷却表：launchd 每分钟新进程，死节点/坏源要能跨进程记住
+        "market_health_file": "market_health.json",
     },
     # ---------------------------------------------------------- 行情/防封
     "market": {
@@ -98,7 +105,9 @@ DEFAULTS: Dict[str, Any] = {
         "sector_fund_flow_fields": "f3,f12,f14,f62",
         "sector_fund_flow_topn": 3,
         "sector_fund_flow_max_pages": 1,
-        "sector_fund_flow_retries": 3,
+        # 板块资金流/排名/涨跌家数都有磁盘兜底：东财独家接口一旦被拒，重试只是
+        # 白等。短预算（1 次重试 + clist 专用超时）尽快让位给缓存。
+        "sector_fund_flow_retries": 1,
         # clist 硬限 100 行/页（pz 填再大也不多给），下面的上限是「最多翻几页」。
         # 实际翻几页看接口自报的 data.total，抽到够数就停。
         "sector_max_pages": 12,
@@ -108,11 +117,35 @@ DEFAULTS: Dict[str, Any] = {
         # 东财挂的时候每一环都死磕到顶，总耗时从几十秒满到几分钟，
         # 所以这一项的重试单独压得更低（反正拿不到就跳过这个板块）。
         "member_retries": 2,
-        # 板块排名 / 涨跌家数是选股的根、且同样东财独家无备源。它们的重试要覆盖
-        # 整条 cdn_hosts_quote 节点池（默认 3 个节点）：全局 retries=2 只试前两个
-        # 节点，第三个（常是 push2delay 这类可用的）根本轮不到就回退磁盘兜底。
-        "sector_retries": 3,
-        "breadth_retries": 3,
+        # 板块排名 / 涨跌家数是选股的根。东财 clist 的失败常是单个 CDN 节点被
+        # WAF 掐断，换个节点往往就通了：2 次重试（换节点）+ clist 专用 3s 超时，
+        # 仍失败才退到备源/磁盘缓存。不要再调回 1 —— 一次失败就被判死会整轮零候选。
+        "sector_retries": 2,
+        "breadth_retries": 1,
+        # 东财 clist 专用超时：有磁盘兜底的类别不该按 8s 白等
+        "eastmoney_clist_timeout_sec": 3.0,
+        # clist 的跨进程冷却单独缩短：它常是单节点被 WAF 掐，2 分钟后换节点
+        # 重探往往就通了；跟着源级冷却封 30 分钟会让板块排名整段读旧缓存。
+        "clist_cooldown_min": 2,
+        # 板块排名备源：东财 clist 被 WAF 掐断时，用同花顺行业一览表兜底。
+        # 口径不同（同花顺约 90 个行业、只取涨幅前 50），仅用于评分/复核的
+        # 排名参考，不写回 EM 磁盘缓存，也不冒充可拉成分股的东财板块。
+        "sector_backup_enabled": True,
+        "sector_backup_url": "https://q.10jqka.com.cn/thshy/",
+        "sector_backup_retries": 1,
+        # 成分股备源（降级观察样本）：板块排名来自同花顺时没有东财 BK 码，
+        # 只能用同花顺行业详情页第一屏成员，每行业默认 1 页 20 只。
+        # 该样本没有总市值/全量成员，只能观察、绝不产生可买，也不写计划。
+        "member_backup_enabled": True,
+        "member_backup_url": "https://q.10jqka.com.cn/thshy/detail/code/{code}/",
+        "member_backup_page_url": "https://q.10jqka.com.cn/thshy/detail/page/{page}/code/{code}/",
+        "member_backup_pages": 1,
+        "member_backup_retries": 1,
+        "member_backup_timeout_sec": 5.0,
+        # 降级时只扫排名最前的几个行业：同花顺是另一套站点，逐个拉 30 页会触发反爬
+        "member_backup_top_sectors": 10,
+        # 数据源/节点健康冷却（分钟）：探测或请求失败后，下次运行先绕开
+        "health_cooldown_min": 30,
         # 报价 / K 线是东财主源（push2 / push2his），同样要走节点池：报价池 3 个、
         # K 线池 4 个节点，全局 retries=2 只试前两个，健康节点排在后面就漏掉、
         # 被迫切到腾讯等备源。单独覆盖整条池，尽量在主源内命中。
@@ -123,6 +156,9 @@ DEFAULTS: Dict[str, Any] = {
         "breadth_max_probes": 24,
         "ztpool_page_size": 300,
         "ztpool_fallback_days": 3,
+        # 涨停池备源：东财 ztpool 坏令牌/断连时用同花顺 dataapi 兜底
+        "ztpool_backup_enabled": True,
+        "ztpool_backup_url": "https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool",
         # ------------------------------------------------ 多数据源降级链
         # 顺序即优先级：前一家取不到才轮到后一家。默认全开五家——只留东财时
         # 降级链名存实亡，东财一抖整场扫描就是满屏「网络抖动」。
@@ -138,6 +174,15 @@ DEFAULTS: Dict[str, Any] = {
             "netease": {"quote": 3.0},
             "ifeng": {"klines": 5.0},
         },
+        # 并行对冲：主源本会话失手过之后，下一次同方法请求同时问备源，
+        # 谁先回有效数据用谁，避免每分钟都先白等主源超时。健康时仍只发一份，
+        # 不会因为开了对冲就让请求量翻倍。默认只对冲报价（数据量小、时效敏感）。
+        "hedge_enabled": True,
+        "hedge_methods": ["quote"],
+        "hedge_sources": ["tencent", "eastmoney"],
+        "hedge_grace_sec": 0.8,      # 先等主源这么久，未回再接受备源抢跑
+        "hedge_max_sec": 4.0,        # 对冲分支的单项超时上限，避免收尾卡住
+        "hedge_retries": 1,          # 对冲分支只碰一次，失败就交给对家
         # 腾讯：报价用 `q=` 拼代码（sh600519），K 线走 appstock。
         "tencent_quote_url": "https://qt.gtimg.cn/q=",
         "tencent_kline_url": "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
@@ -192,6 +237,10 @@ DEFAULTS: Dict[str, Any] = {
         # 否则代理连不上会 ProxyError 全崩。真需要代理取数（如境外）再置 True，
         # 或直接配 proxy_pool。
         "use_env_proxy": False,
+        # 启动时 TCP 探一下 proxy_pool：全不可达就本次直连（Clash 关了但配置还
+        # 指着 127.0.0.1:7897 时，不探活会让每条请求先喂死代理、全军覆没）。
+        "proxy_probe_enabled": True,
+        "proxy_probe_timeout_sec": 0.4,
         # 重试时在屏上出一声（一次超时 8s，不提示就像程序死了）
         "show_progress": True,
         # 重试提示的最小间隔（秒）：并发/密集重试时按此节流，避免刷屏。
@@ -725,6 +774,10 @@ DEFAULTS: Dict[str, Any] = {
         # 观察池空时仍扫持仓；持仓无止损时按 position.fallback_sl_pct 兜底
         "position_exit_enabled": True,
         "position_fallback_stop": True,
+        # 止损持续触发时的复提醒间隔（分钟）；0 = 当天只提醒一次
+        "position_stop_realert_min": 30,
+        # 止盈默认不再复提醒，避免同一价位反复发信
+        "position_target_realert_min": 0,
         # 空列表 = 自动推断：各 notify.* 通道 enabled 且配置齐全即参与
         "channels": [],
     },

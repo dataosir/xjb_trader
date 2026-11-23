@@ -4,6 +4,88 @@
 
 ## [Unreleased]
 
+### 提醒 · macOS 菜单栏卖点提醒（2026-11-23：邮件漏收/弹窗忽略后的常驻入口）
+
+邮件会延迟或漏收，macOS 弹窗又容易随手划掉。现在持仓止损/止盈触线除了发信，还会落到
+菜单栏常驻显示：
+
+- **数据**（`tea/portfolio/alert_feed.py`）：`watch-alert` 每轮把卖点候选写入
+  `data/alert_feed.json`，按 `date|code|condition` 合并，保留当天记录、回稳标记 `active=False`、
+  跨日清理；已读写 `data/alert_feed_ack.json`。feed 落盘与邮件/Bark 成败解耦。
+- **菜单栏 App**（`packaging/menubar/TeaAlertBar.swift`）：零第三方依赖 Swift/AppKit；
+  未读时标题红色 `TEA N`，下拉看现价/成本/浮亏/R/止损止盈，可复制代码/正文、逐条或全部已读；
+  每 10s 轮询，正常退出不被 launchd 拉起。
+- **安装**（`tea/config/menubar_setup.py` + `tea menubar`）：`tea menubar install` 编译到
+  `~/Applications/TEAAlerts.app` 并注册 `com.tea.alertbar` LaunchAgent（登录自启）；
+  `status` / `uninstall`；菜单「配置与维护 → 菜单栏卖点提醒（安装/重装）」。
+- **CLI**：`tea alert-feed` 查看/`--json`/`--path`/`--ack CODE`/`--ack-all`/`--test`。
+- **自测**：1225/1225 通过；新增 feed 合并/回稳保留/已读过滤/跨日清理断言，并校验
+  `watch-alert` 卖点同步落盘。
+
+### 数 · clist 换节点重试 + 降级日同花顺成分股观察样本（2026-11-19：一次失败不再整轮零候选）
+
+东财 `clist` 间歇被掐时，旧行为是「一次失败 → 跨进程封 30 分钟 → 板块排名读旧缓存 → 降级后直接跳过成分股扫描」，结果可买/观察双零。本次分两层修：
+
+- **clist 不再一次失败就封整轮**：探测对 `cdn_hosts_quote` 前两个节点各试一次（单节点被 WAF 掐不等于接口不可用）；clist 端点改用独立短冷却 `market.clist_cooldown_min`（默认 2 分钟），不跟源级 30 分钟；`market.sector_retries` 1 → 2（换节点重试）。
+- **降级日成分股有限备源**：板块排名来自同花顺（881xxx，无东财 BK）时，改取同花顺行业详情页首屏成分股作**观察样本**（`market.member_backup_url` / `member_backup_page_url`，GBK）：默认每行业 1 页 20 只、只扫排名最前 10 个行业（防反爬），字段含 code/name/chg/turnover/流通市值。
+- **纪律**：降级样本无总市值、非全量成员，**绝不产生可买**——`seed_scan` 把可买候选清零并入观察并在 notes 说明，`runner.seed_plan` 不会写次日计划；胜率影子通道同样降为观察；降级日不写影子池。`member_backup_enabled=False` 恢复旧行为（直接跳过成分股扫描）。
+- **实测**：同花顺行业页解析 50 个行业；`881151 机场航运` 详情页解析 13 只成分股（吉祥航空 +3.04% / 流通市值 234.9 亿，末位白云机场 -1.32%）；clist 探活在本机代理不可用时正确归类 `proxy` 且不换节点、不计节点冷却。
+- **自测**：1205/1205 通过；新增「clist 首节点断连换节点探通 / 最多换 2 节点 / 失败只写 ≤3 分钟短冷却 / 成分页解析去重排序与亿单位 / 881 走同花顺备源并缓存 / 降级日扫前 10 行业 / 关闭备源早退 / 降级日 buyable 清零并入观察」断言。
+
+### 数 · 代理探活自动直连 + 代理故障不再污染源冷却（2026-11-19：Clash 关闭后不再全挂）
+
+本机实测「Clash 关了反而五家源全挂」：`market.proxy_pool` 仍指着 `127.0.0.1:7897`，端口已关，每条请求先喂死代理；探测失败又把源/节点写进 30 分钟冷却。本次补两点：
+
+- **启动代理探活**（`market.proxy_probe_enabled` / `proxy_probe_timeout_sec`，默认 0.4s）：对每个代理做 TCP 握手，全部不可达则本次会话自动直连并醒目提示（「代理 … 不可达，本次改直连」），部分不可达只保留可用的；只影响本进程，不改配置。`Fetcher.proxy_down` 可查被剔除的代理。
+- **独立 `proxy` 错误类别**（`classify_error` / `is_proxy_error`）：`ProxyError` 与「Unable to connect to proxy」不再混成 reset/http。
+- **不污染冷却**：抓取器遇到代理级失败不写 CDN 死节点/节点冷却；探测报告不把该源列入跳过清单、不熔断降级链、不写源/节点/clist 冷却；`set_clist_down` 也不因代理故障提前封闭本轮。代理恢复后下一轮立即可用。
+- **整轮破例重探**：当全部探测源都处于冷却（典型是一次系统性断网/死代理的遗留），本轮同时重探 clist 与 CDN 节点，避免「源已恢复、板块排名还在读半小时旧缓存」。
+- **实测**：本机 Clash 关闭、`proxy_pool` 仍配 7897 时，`Fetcher` 自动直连并打印提示；腾讯报价 1 次请求、0 失败，降级链 `last_source=tencent`。
+- **自测**：1182/1182 通过；新增「代理不可达→直连 / 存活代理保留 / 探活可关 / 代理故障不记坏节点 / apply_probe 不写源节点 clist 冷却 / 降级链不熔断不标疑犯 / 全源冷却时破例重探 clist」断言。
+
+### 数 · 板块排名同花顺备源 + 报价并行对冲（2026-11-19：东财 clist 被掐时有实时排名可用）
+
+东财 `clist` 仍间歇不可用，之前只能退昨日的磁盘缓存，种子扫描方向可能整个错掉；同时每轮都先等主源超时、再切备源。本次补两块：
+
+- **板块排名备源**（`market.sector_backup_enabled` / `sector_backup_url` / `sector_backup_retries`）：clist 失败或探测判定不可用时，先取同花顺行业一览表（GBK，涨幅降序前 50），实时排名优先于磁盘缓存；`Market.sector_degraded` 标记降级，备源结果**不写东财磁盘缓存**。
+- **降级口径**：`parse_ths_sector_table` 解析 881xxx 行业与前 50 名；`sector_name_key` / `sector_names_match` 做归一与确认别名（`航空机场` ↔ `机场航运`）；`sector_context` 不再拿 881xxx 去 `clist` 拉成分股；共振分板块强度按名次给半档。
+- **种子扫描**：备源日直接跳过成分股扫描并醒目提示，避免 30 次注定失败的请求；不再拿备源板块冒充可买板块。
+- **并行对冲**（`market.hedge_enabled` / `hedge_methods=["quote"]` / `hedge_sources=["tencent","eastmoney"]` / `hedge_grace_sec=0.8` / `hedge_max_sec=4.0` / `hedge_retries=1`）：健康时只发一份；主源本会话失手过才在下一次并行问备源，宽限期内优先主源，先回有效数据者胜；对冲方法失败只标疑犯、不熔断，成功即清除。
+- **抓取器**：`with_timeout` / `with_retries` 改为线程本地作用域，并行分支各用各的预算；`_do_get`/`_request` 走 `effective_timeout` / `effective_retries`。
+- **实测**：本机同花顺页面解析出 50 个行业（机场航运 +0.33% 居首）；降级路径 `clist_down` → 备源 → `degraded=True`、alias 命中 `881151`、成分股 0 次请求；对冲路径注入腾讯失手后下一次报价由腾讯在宽限期内先回（仅 1 次请求）。
+- **自测**：1163/1163 通过；新增板块排名备源（解析/别名/不落盘/不拉成分股/种子早退）与对冲（健康单发、失手后并行、宽限期、双挂报错、关闭回熔断、线程本地作用域）断言。
+
+### 提醒 · 单轮扫描合并为一封摘要（2026-11-19：多条触线不再刷屏）
+
+一轮扫描同时触发多只（如持仓集中回撤）时，逐只发信会把收件箱刷成十几封、且尾部重复「不自动交易」。现在买点与卖点合并发送：
+
+- **编排**（`runner.watch_alert`）：去重后的 `watch_to_send` / `pos_to_send` 合并为一次 `notify.send_alert`；新增 `_alert_digest_subject` / `_alert_digest_body`，单条主题直说「名称 + 条件」，多条为「盘中提醒 N 条（买点 a / 卖点 b）」，正文按买点、卖点分节逐条列出。
+- **状态与失败**：`sent` / `sent_positions` 仍逐条返回，`mark_alert_sent` 仍逐条记录；合并发信失败则整批记入 `failed` / `failed_positions`，不写任何 state，下一分钟可重试。
+- **文档**：F16 补合并摘要口径、流程与验收。
+- **自测**：1116/1116 通过；`check_position_alert` 新增「两只触线 → 1 封邮件、正文含两只、主题含 2 条」断言。
+
+### 数 · 取数稳定性重构（2026-11-19：探测熔断、跨进程冷却、clist 短路、涨停池备源）
+
+本机走 Clash 代理后实测：东财 `ulist`/`push2ex` 正常，但 `clist` 与所有 `push2his` 节点被 WAF 掐断；旧策略东财排头、探测失败不熔断、无跨进程健康记忆，导致每轮先白撞重试、板块/涨跌家数反复等超时。本次按「成熟稳定」目标改造：
+
+- **源顺序**：`market.data_sources` 默认改为腾讯 → 新浪 → 东财 → 网易 → 凤凰；向导默认预设同步，`tea_config.json` 本机改为腾讯排头并保留东财、凤凰。
+- **探测即熔断**（`probe.apply_probe`）：探测失败的源不再只是屏上一行「本次跳过」，而是写入 `_circuit_open`，本会话后续取数直接越过；`unsupported`（无此接口）不计失败、不熔断。
+- **跨进程健康表**（新增 `tea/data/health.py`，落盘 `data/market_health.json`）：源/节点/东财 clist 的失败记录冷却期（`market.health_cooldown_min`，默认 30 分钟；≤0 关闭），launchd 每分钟新进程也会跳过；成功一次即解除。抓取器的节点排序同时避开冷却节点。
+- **clist 专用预算**（`market.eastmoney_clist_timeout_sec`，默认 3s）+ `market.set_clist_down()`：探测判定 clist 不可用时，本轮板块排名/涨跌家数/资金流立即用磁盘兜底缓存，不再按全局 8s × 重试白等；板块/资金流/涨跌家数重试次数降到 1。
+- **涨停池备源**（`market.ztpool_backup_enabled` / `ztpool_backup_url`）：`push2ex` 失败或空数据时回退 10jqka 涨停池，解析后写入磁盘缓存并标注 `fallback_source`。
+- **文档**：F14 补默认顺序、探测/健康表/clist/备源口径与配置键；打包 hiddenimports 补 `tea.data.health`。
+- **自测**：1116/1116 通过；`check_probe` 新增健康表冷却/关闭/成功解除/落盘断言，链机制用例显式采用东财排头以验证降级行为。
+
+### 提醒 · 止损持续触发复提醒（2026-11-19：跌破止损后不再只发一封）
+
+止损一旦跌破往往持续多日，过去「同日只发一封」等于提醒完就静音，盘中反复跌破也不再提示。本次给卖点提醒加**冷却式复提醒**，止盈仍保持每日一封：
+
+- **配置**：`alert.position_stop_realert_min`（默认 30 分钟；0 = 当天只发一次）、`alert.position_target_realert_min`（默认 0）；`position_alert_state.json` 记录带 `sent_at`，超间隔再发并刷新时间与 `count`。
+- **判定**（`position_alert.should_alert`）：未发过 → 发；间隔 ≤ 0 → 当天不再发；否则按 `sent_at` 冷却判断；`mark_alert_sent` 改为更新已有记录而非跳过。
+- **编排**：`runner.watch_alert` 卖点去重改用 `should_alert`，冷却中的记入 `skipped_positions`。
+- **文档**：F16 同步复提醒规则与两个新配置键。
+- **自测**：1107/1107 通过；`check_position_alert` 新增「超间隔再发 / 发后重新冷却」断言。
+
 ### 观察池 · 近失自动入池并提醒（2026-11-19：收到种子邮件≠已被跟踪）
 
 种子邮件此前只含可买/观察/前夕，近失票在报告里「看到了」却不入观察池、不参与价格跟踪和盘中提醒，用户容易误以为收到邮件即已加入种子/观察仓。本次补齐近失跟踪链路：

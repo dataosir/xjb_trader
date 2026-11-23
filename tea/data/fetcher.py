@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import random
+import socket
 import ssl
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -19,6 +21,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from tea.config.config_store import Config
 from tea.core import logger as logger_mod, utils
+from . import health
 from .errors import MarketError
 
 try:  # requests 可用则优先（连接复用），否则回退 urllib
@@ -84,7 +87,7 @@ def _error_chain(exc: BaseException) -> list:
 def classify_error(exc: BaseException) -> tuple:
     """把网络异常归成 (kind, hint)，供探测与兜底提示分辨故障类型。
 
-    kind 取 dns / dns_hijack / tls / timeout / reset / http；hint 是给屏上看的一句短语。
+    kind 取 dns / dns_hijack / tls / proxy / timeout / reset / http；hint 是给屏上看的一句短语。
     以前一律报「网络抖动」，DNS 劫持与证书缺失也混在里面，用户无从下手。
     """
     msgs, kinds = [], set()
@@ -99,6 +102,12 @@ def classify_error(exc: BaseException) -> tuple:
     low = text.lower()
     if any(net in text for net in _HIJACK_NETS):
         return "dns_hijack", "DNS 被劫持到保留网段"
+    # 代理在本地先断掉时，目标站根本没被访问到：不能把它记成源/节点故障，
+    # 否则 Clash 一关，五家源会集体冷却半小时。requests 会包成 ProxyError，
+    # urllib 回退路径只能靠文案认。
+    if "proxyerror" in kinds or "unable to connect to proxy" in low \
+            or ("proxy" in low and any(k in low for k in ("refused", "connect", "tunnel"))):
+        return "proxy", "代理不可用"
     # gaierror 的文本是 "[Errno 8] nodename nor servname provided"，不含类名，得两头都看。
     if ("gaierror" in kinds or "name or service not known" in low
             or "nodename nor servname" in low or "could not resolve" in low):
@@ -112,6 +121,38 @@ def classify_error(exc: BaseException) -> tuple:
         return "reset", "连接被中断"
     brief = " ".join(text.split())
     return "http", (brief[:33] + "…" if len(brief) > 34 else brief) or type(exc).__name__
+
+
+def is_proxy_error(exc: BaseException) -> bool:
+    """这次失败是「代理不通」还是「目标源不通」——前者不该记到源/节点头上。"""
+    return classify_error(exc)[0] == "proxy"
+
+
+def proxy_endpoint(proxy: str) -> Optional[tuple]:
+    """从代理串里取 (host, port)；解析不出返回 None。"""
+    p = str(proxy or "").strip()
+    if not p:
+        return None
+    if "://" not in p:
+        p = "http://" + p
+    parts = urllib.parse.urlsplit(p)
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return None
+    return (parts.hostname, port) if parts.hostname else None
+
+
+def proxy_reachable(proxy: str, timeout: float = 0.4) -> bool:
+    """只做 TCP 握手：代理进程在不在监听，不必真的发一次转发请求。"""
+    ep = proxy_endpoint(proxy)
+    if not ep:
+        return False
+    try:
+        with socket.create_connection(ep, timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 class Fetcher:
@@ -141,6 +182,9 @@ class Fetcher:
         self.retry_notice_gap = float(m.get("retry_notice_gap_sec", 2.5))
         self.log_cap = int(m.get("request_log_cap", 200))
         self._last_req = 0.0
+        # 超时/重试的作用域必须线程本地：并行对冲时主源与备源各在自己线程里
+        # 借用不同的超时预算，共享属性会互相踩踏（主源刚设 1.5s 又被备源改回 8s）。
+        self._local = threading.local()
         self._last_retry_notice = 0.0
         self._proxy_idx = 0
         self._dead_hosts: set = set()  # 本次会话里连接刚敲不开的 CDN 节点，下次排到最后试
@@ -160,6 +204,21 @@ class Fetcher:
         # 开 use_env_proxy 或自己配了 proxy_pool，否则一律直连，不理会环境里的代理。
         if self._sess is not None and not self.use_env_proxy:
             self._sess.trust_env = False
+        # 配了代理就先探一下端口：Clash 关掉后 proxy_pool 还指着 127.0.0.1:7897 时，
+        # 每条请求都先喂给一个死代理，五家源全军覆没，屏上却只报「网络抖动」。
+        # 全部不可达就本次直连；部分不可达只留可用的。只影响本进程，不改配置。
+        self.proxy_down: list = []
+        if self.proxies and not self.offline and bool(m.get("proxy_probe_enabled", True)):
+            probe_sec = float(m.get("proxy_probe_timeout_sec", 0.4) or 0.4)
+            alive = [p for p in self.proxies if proxy_reachable(p, probe_sec)]
+            self.proxy_down = [p for p in self.proxies if p not in alive]
+            if self.proxy_down:
+                self.proxies = alive
+                lost = "、".join(self.proxy_down)
+                if self.show_progress:
+                    print(f"  ⚠️  代理 {lost} 不可达，本次改直连", flush=True)
+                logger_mod.get_logger("data").warning(
+                    "代理端口不可达，本次会话剔除 proxies=%s", lost)
         self.stats = {"requests": 0, "errors": 0, "cache_hits": 0, "total_sec": 0.0}
         #: 每次请求的耗时与结果（只留最近 log_cap 条），给后续调优留数据。
         self.log: list = []
@@ -206,11 +265,15 @@ class Fetcher:
         if not (self.rotate_cdn and pool):
             return [None]
         random.shuffle(pool)
-        pool.sort(key=lambda h: h in self._dead_hosts)  # 活（False）在前，死（True）在后
-        # 上次成功的节点若仍活着，顶到最前：同 pool_key 的高频请求（涨跌家数二分
+        # 三层排序：正常节点 → 冷却中的节点（历史失败，给机会但不优先）→
+        # 本次会话刚失败的节点。冷却表落盘，跨进程生效（launchd 每分钟新进程）。
+        pool.sort(key=lambda h: (h in self._dead_hosts,
+                                 health.is_cooling(self.cfg, "hosts", h)))
+        # 上次成功的节点若仍健康，顶到最前：同 pool_key 的高频请求（涨跌家数二分
         # ~9 次）少走弯路，不必每次重新撞运气。
         pref = self._preferred_host.get(pool_key) if pool_key else None
-        if pref and pref in pool and pref not in self._dead_hosts:
+        if (pref and pref in pool and pref not in self._dead_hosts
+                and not health.is_cooling(self.cfg, "hosts", pref)):
             pool.remove(pref)
             pool.insert(0, pref)
         return pool
@@ -233,7 +296,7 @@ class Fetcher:
             url + ("&" if "?" in url else "?") + urllib.parse.urlencode(params))
         t0 = time.time()
         try:
-            with self.with_timeout(timeout or self.timeout):
+            with self.with_timeout(timeout or self.effective_timeout):
                 self._throttle()
                 raw = (self._do_get(full) if encoding is None and not extra_headers
                        else self._do_get(full, encoding=encoding, extra_headers=extra_headers))
@@ -269,18 +332,36 @@ class Fetcher:
         return (f"网络请求 {s['requests']} 次（失败 {s['errors']}，"
                 f"缓存命中 {s['cache_hits']}，累计 {s['total_sec']:.1f}s）")
 
+    @property
+    def effective_timeout(self) -> float:
+        v = getattr(self._local, "timeout", None)
+        return self.timeout if v is None else v
+
+    @property
+    def effective_retries(self) -> int:
+        v = getattr(self._local, "retries", None)
+        return self.retries if v is None else v
+
     @contextmanager
     def with_timeout(self, seconds: Optional[float]) -> Iterator[None]:
         """临时替换超时（多源降级链按源借用，结束即还原）。
 
         慢源不该按最慢那家的预算白等：链上后面还有几家，早失败早降级。
+        作用域是线程本地的，并行对冲的两条分支互不干扰。
         """
-        old = self.timeout
-        self.timeout = float(seconds) if seconds else old
+        old = getattr(self._local, "timeout", None)
+        if seconds:
+            self._local.timeout = float(seconds)
         try:
             yield
         finally:
-            self.timeout = old
+            if old is None:
+                try:
+                    del self._local.timeout
+                except AttributeError:
+                    pass
+            else:
+                self._local.timeout = old
 
     @contextmanager
     def with_retries(self, times: Optional[int]) -> Iterator[None]:
@@ -289,13 +370,21 @@ class Fetcher:
         有的取数点是「成百上千次循环里的一环」（扫 30 个板块的成分股，每个
         板块又要翻多页），而且就东财一家有、无家可降。东财整体不可用时每一环
         都死磕到顶，总耗时就从几十秒满到几分钟——这种地方单独把重试压得更低。
+        作用域是线程本地的，并行对冲的两条分支互不干扰。
         """
-        old = self.retries
-        self.retries = max(1, int(times)) if times else old
+        old = getattr(self._local, "retries", None)
+        if times:
+            self._local.retries = max(1, int(times))
         try:
             yield
         finally:
-            self.retries = old
+            if old is None:
+                try:
+                    del self._local.retries
+                except AttributeError:
+                    pass
+            else:
+                self._local.retries = old
 
     # -------------------------------------------------- 请求
     def get_json(self, url: str, params: dict, host_pool: Optional[str] = None) -> dict:
@@ -324,7 +413,7 @@ class Fetcher:
         # 同一家源的几个 CDN 入口，整池试完的前提是这家源真有救；而降级链上还有四家
         # 备源，广度由链来提供。硬凑 len(hosts) 只会把降级往后拖（kline 池 4 个节点
         # ×8s 超时 = 白等半分钟）。逐次仍换不同节点，覆盖面在 retries 内尽量铺开。
-        attempts = max(1, self.retries)
+        attempts = max(1, self.effective_retries)
         last_err: Optional[Exception] = None
         for attempt in range(attempts):
             host = hosts[attempt % len(hosts)]  # 逐次换不同节点，而不是反复随机
@@ -344,6 +433,7 @@ class Fetcher:
                 self._record(url, host, self._last_req - t0, True)
                 if host:
                     self._dead_hosts.discard(host)  # 这回通了，从黑名单里放出来
+                    health.mark(self.cfg, "hosts", host, True)
                     if host_pool:
                         self._preferred_host[host_pool] = host  # 记住这次成功的节点
                 return parse(raw)
@@ -352,8 +442,11 @@ class Fetcher:
                 self.stats["errors"] += 1
                 self._last_req = time.time()
                 self._record(url, host, self._last_req - t0, False)
-                if host:
+                # 代理断了不等于 CDN 节点坏了：这时把节点写进死名单/冷却表，
+                # 代理恢复后还要多绕半天。只在目标站真连不上时记节点故障。
+                if host and not is_proxy_error(exc):
                     self._dead_hosts.add(host)  # 该节点敲不开，后续请求尽量绕开
+                    health.mark(self.cfg, "hosts", host, False, reason=str(exc))
                     if host_pool and self._preferred_host.get(host_pool) == host:
                         self._preferred_host.pop(host_pool, None)  # 首选节点死了，清掉偏好
                 time.sleep(self.delay_after_error * (self.backoff ** attempt))
@@ -385,7 +478,7 @@ class Fetcher:
             headers.update(extra_headers)
         if self._sess is not None:
             pr = {"http": proxy, "https": proxy} if proxy else None
-            resp = self._sess.get(full_url, headers=headers, timeout=self.timeout, proxies=pr)
+            resp = self._sess.get(full_url, headers=headers, timeout=self.effective_timeout, proxies=pr)
             resp.raise_for_status()
             if encoding:
                 # 这几家不在响应头里报编码，requests 会猜成 ISO-8859-1，中文全成乱码，
@@ -403,5 +496,5 @@ class Fetcher:
         else:
             handler = urllib.request.ProxyHandler({})  # 空字典＝显式禁用代理，别读环境变量
         opener = urllib.request.build_opener(handler) if handler is not None else urllib.request.build_opener()
-        with opener.open(req, timeout=self.timeout, context=self._ssl_ctx) as r:
+        with opener.open(req, timeout=self.effective_timeout, context=self._ssl_ctx) as r:
             return r.read().decode(encoding or "utf-8", "replace")

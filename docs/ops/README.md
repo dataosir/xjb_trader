@@ -17,6 +17,7 @@
 | [`09-promotion-one-pager.md`](09-promotion-one-pager.md) | 对外推广 one-pager 快捷引用 |
 | [`06-watch-alert-scheduler.md`](06-watch-alert-scheduler.md) | 观察池买点 + 持仓卖点盘中提醒 launchd（每分钟 + SMTP 配置） |
 | [`07-weekly-email-scheduler.md`](07-weekly-email-scheduler.md) | 每周五选股周报邮件 launchd（17:00 + SMTP） |
+| [`13-menubar-alerts.md`](13-menubar-alerts.md) | macOS 菜单栏卖点提醒：安装 / 验证 / 排障（`tea menubar`） |
 
 **分工**：`prd/02-daily-workflow` = 机器命令 SOP；`ops/03` = 人怎么不逃避运营；`ops/05`/`06`/`07`/`08`/`10` + 仓库 `ops/` = 外部定时触发。  
 产品与技术决策不在本层拍板；本层记录「谁在用、怎么分配注意力、说了什么、是否值得开 Plan」。

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import datetime as _dt
 from typing import Dict, Optional
 
 from tea.config.config_store import Config, load_config
@@ -17,6 +18,11 @@ CONDITION_TARGET = "take_profit"
 CONDITION_LABELS = {
     CONDITION_STOP: "止损触发",
     CONDITION_TARGET: "止盈触发",
+}
+#: 持续触发时的复提醒间隔（分钟）。0 = 当天只提醒一次（仅按日去重）。
+REALERT_KEYS = {
+    CONDITION_STOP: "alert.position_stop_realert_min",
+    CONDITION_TARGET: "alert.position_target_realert_min",
 }
 
 
@@ -44,22 +50,58 @@ def is_alert_sent(date: str, code: str, condition: str, cfg: Optional[Config] = 
     return any(s.get("key") == key for s in load_state(cfg).get("sent", []))
 
 
+def realert_minutes(condition: str, cfg: Optional[Config] = None) -> float:
+    """该条件的复提醒间隔（分钟）；配置缺失或非法按 0 处理。"""
+    cfg = cfg or load_config()
+    key = REALERT_KEYS.get(condition)
+    if not key:
+        return 0.0
+    try:
+        return max(0.0, float(cfg.get(key, 0) or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def should_alert(date: str, code: str, condition: str, cfg: Optional[Config] = None,
+                 now: Optional[_dt.datetime] = None) -> bool:
+    """是否该发提醒：未发过 → 发；间隔 <=0 → 当天不再发；否则按 sent_at 冷却判断。"""
+    cfg = cfg or load_config()
+    key = _alert_dedupe_key(date, code, condition)
+    rec = next((s for s in load_state(cfg).get("sent", []) if s.get("key") == key), None)
+    if rec is None:
+        return True
+    minutes = realert_minutes(condition, cfg)
+    if minutes <= 0:
+        return False
+    try:
+        sent_at = _dt.datetime.strptime(str(rec.get("sent_at")), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return False
+    ref = now or utils.now()
+    if sent_at.tzinfo is None and ref.tzinfo is not None:
+        sent_at = sent_at.replace(tzinfo=ref.tzinfo)
+    return (ref - sent_at).total_seconds() >= minutes * 60
+
+
 def mark_alert_sent(date: str, code: str, condition: str, cfg: Optional[Config] = None,
                     meta: Optional[dict] = None) -> None:
     state = load_state(cfg)
     key = _alert_dedupe_key(date, code, condition)
-    if any(s.get("key") == key for s in state.get("sent", [])):
-        return
-    rec = {
-        "key": key,
-        "date": date,
-        "code": utils.norm_code(code),
-        "condition": condition,
-        "sent_at": utils.now().strftime("%Y-%m-%d %H:%M:%S"),
-    }
+    rec = next((s for s in state.get("sent", []) if s.get("key") == key), None)
+    if rec is None:
+        rec = {
+            "key": key,
+            "date": date,
+            "code": utils.norm_code(code),
+            "condition": condition,
+            "count": 1,
+        }
+        state.setdefault("sent", []).append(rec)
+    else:
+        rec["count"] = int(rec.get("count") or 1) + 1
+    rec["sent_at"] = utils.now().strftime("%Y-%m-%d %H:%M:%S")
     if meta:
         rec.update(meta)
-    state.setdefault("sent", []).append(rec)
     save_state(state, cfg)
 
 

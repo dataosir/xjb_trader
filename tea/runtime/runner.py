@@ -28,7 +28,7 @@ from tea.core import logger as logger_mod, notify, utils
 from tea.core.timing import Timing
 from tea.data import Market
 from tea.phases import IO, Session, phase1, phase2, phase3, phase4, results
-from tea.portfolio import accumulator, plan as plan_mod, portfolio, position_alert, trades as trades_mod, watch_pool
+from tea.portfolio import accumulator, alert_feed, plan as plan_mod, portfolio, position_alert, trades as trades_mod, watch_pool
 from tea.reporting import report as report_mod, seed_trace, weekly
 from tea.screening import gates, screener as screener_mod, seed_report
 
@@ -861,6 +861,40 @@ def scheduled_review(cfg: Optional[Config] = None, market: Optional[Market] = No
         return out
 
 
+def _alert_digest_subject(watch_items: List[dict], pos_items: List[dict]) -> str:
+    """一次扫描只发一封：单条沿用「名称 条件 提醒」，多条给摘要主题。"""
+    total = len(watch_items) + len(pos_items)
+    if total == 1:
+        c = (watch_items or pos_items)[0]
+        label = (c.get("condition") if watch_items
+                 else (c.get("condition_label") or c.get("condition")))
+        return f"{c.get('name') or c.get('code')} {label} 提醒"
+    parts = []
+    if watch_items:
+        parts.append(f"买点 {len(watch_items)}")
+    if pos_items:
+        parts.append(f"卖点 {len(pos_items)}")
+    return f"盘中提醒 {total} 条（{' / '.join(parts)}）"
+
+
+def _alert_digest_body(watch_items: List[dict], pos_items: List[dict]) -> str:
+    """把本轮所有待提醒条目拼成一封邮件，纪律提示分节保留。"""
+    lines = [f"TEA 盘中提醒 {utils.now().strftime('%Y-%m-%d %H:%M')}"]
+    if watch_items:
+        lines += ["", "====== 买点（请人工 eval/run，引擎不自动买入）======"]
+        for c in watch_items:
+            lines += ["", f"── {c.get('code')} {c.get('name')}（{c.get('condition')}）──",
+                      str(c.get("body") or "")]
+    if pos_items:
+        lines += ["", "====== 卖点（请手动 tea close，引擎不自动卖出）======"]
+        for c in pos_items:
+            lines += ["", f"── {c.get('code')} {c.get('name')}"
+                          f"（{c.get('condition_label') or c.get('condition')}）──",
+                      str(c.get("body") or "")]
+    lines += ["", "—— 本邮件由 tea 自动发送，只提醒、不交易 ——"]
+    return "\n".join(lines)
+
+
 def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
                 io: Optional[IO] = None, sent: Optional[dict] = None,
                 force: bool = False) -> dict:
@@ -931,31 +965,17 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
     out["scan"] = scan
     dedupe = bool(cfg.get("alert.dedupe_per_day", True))
 
+    watch_to_send: List[dict] = []
     for cand in scan.get("candidates") or []:
         code = cand.get("code")
         if dedupe and watch_pool.is_alert_sent(today, code, condition, cfg):
             out["skipped"].append(code)
             log.info("tea.alert dedupe %s condition=%s", code, condition)
             continue
-
-        subject = f"{cand.get('name') or code} {condition} 提醒"
-        res = notify.send_alert(cfg, subject=subject, body=cand.get("body") or "")
-        if not res.get("ok"):
-            ch_err = {k: v.get("error") for k, v in (res.get("channels") or {}).items()
-                      if not v.get("ok")}
-            out["failed"].append({"code": code, "error": ch_err or res.get("error")})
-            log.error("tea.alert send failed %s: %s", code, ch_err or res.get("error"))
-            continue
-
-        ok_ch = [k for k, v in (res.get("channels") or {}).items() if v.get("ok")]
-        watch_pool.mark_alert_sent(today, code, condition, cfg,
-                                   meta={"track": cand.get("track"), "condition": condition,
-                                         "channels": ok_ch})
-        out["sent"].append(code)
-        log.info("tea.alert sent %s condition=%s channels=%s", code, condition, ok_ch)
-        io.say(f"  ✓ 已提醒：{code} {cand.get('name')}（{condition}）→ {','.join(ok_ch)}")
+        watch_to_send.append(cand)
 
     pos_scan: Dict[str, Any] = {"scanned": 0, "candidates": [], "errors": [], "missing_levels": []}
+    pos_to_send: List[dict] = []
     if held:
         pos_scan = position_alert.scan_alerts(mk, cfg)
         if pos_scan.get("missing_levels"):
@@ -964,35 +984,69 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
         for cand in pos_scan.get("candidates") or []:
             code = cand.get("code")
             pos_condition = cand.get("condition")
-            label = cand.get("condition_label") or pos_condition
-            if dedupe and position_alert.is_alert_sent(today, code, pos_condition, cfg):
+            if dedupe and not position_alert.should_alert(today, code, pos_condition, cfg):
                 out["skipped_positions"].append({"code": code, "condition": pos_condition})
-                log.info("tea.alert position dedupe %s condition=%s", code, pos_condition)
+                log.info("tea.alert position cooldown %s condition=%s", code, pos_condition)
                 continue
+            pos_to_send.append(cand)
 
-            subject = f"{cand.get('name') or code} {label} 提醒"
-            res = notify.send_alert(cfg, subject=subject, body=cand.get("body") or "")
-            if not res.get("ok"):
-                ch_err = {k: v.get("error") for k, v in (res.get("channels") or {}).items()
-                          if not v.get("ok")}
+    # 菜单栏卖点提醒：落盘与发信成败无关。邮件漏收/弹窗被忽略时，菜单栏仍能回看。
+    if held:
+        try:
+            feed = alert_feed.update(cfg, pos_scan.get("candidates") or [], scan=pos_scan)
+            out["feed_items"] = len(feed.get("items") or [])
+        except Exception as exc:
+            log.error("tea.alert feed write failed: %s", exc)
+
+    # 一轮扫描只发一封信：买点/卖点合并摘要，减少 163/QQ 判定刷屏的概率；
+    # 成功后再逐条写去重 state，失败则一条都不写，下一分钟整封重试。
+    if watch_to_send or pos_to_send:
+        total = len(watch_to_send) + len(pos_to_send)
+        res = notify.send_alert(cfg, subject=_alert_digest_subject(watch_to_send, pos_to_send),
+                                body=_alert_digest_body(watch_to_send, pos_to_send))
+        ch_err = {k: v.get("error") for k, v in (res.get("channels") or {}).items()
+                  if not v.get("ok")}
+        err = ch_err or res.get("error")
+        if not res.get("ok"):
+            for cand in watch_to_send:
+                out["failed"].append({"code": cand.get("code"), "error": err})
+                log.error("tea.alert send failed %s: %s", cand.get("code"), err)
+            for cand in pos_to_send:
                 out["failed_positions"].append(
-                    {"code": code, "condition": pos_condition,
-                     "error": ch_err or res.get("error")})
+                    {"code": cand.get("code"), "condition": cand.get("condition"),
+                     "error": err})
                 log.error("tea.alert position send failed %s condition=%s: %s",
-                          code, pos_condition, ch_err or res.get("error"))
-                continue
-
+                          cand.get("code"), cand.get("condition"), err)
+            io.say(f"  ✗ 盘中提醒合并发送失败（{total} 条）：{err}")
+        else:
             ok_ch = [k for k, v in (res.get("channels") or {}).items() if v.get("ok")]
-            position_alert.mark_alert_sent(
-                today, code, pos_condition, cfg,
-                meta={"entry": cand.get("entry"), "price": cand.get("price"),
-                      "stop": cand.get("stop"), "target": cand.get("target"),
-                      "channels": ok_ch})
-            out["sent_positions"].append(
-                {"code": code, "condition": pos_condition, "channels": ok_ch})
-            log.info("tea.alert position sent %s condition=%s channels=%s",
-                     code, pos_condition, ok_ch)
-            io.say(f"  ✓ 持仓提醒：{code} {cand.get('name')}（{label}）→ {','.join(ok_ch)}")
+            for cand in watch_to_send:
+                code = cand.get("code")
+                watch_pool.mark_alert_sent(today, code, condition, cfg,
+                                           meta={"track": cand.get("track"),
+                                                 "condition": condition,
+                                                 "channels": ok_ch})
+                out["sent"].append(code)
+                log.info("tea.alert sent %s condition=%s channels=%s",
+                         code, condition, ok_ch)
+                io.say(f"  ✓ 已提醒：{code} {cand.get('name')}（{condition}）→ {','.join(ok_ch)}")
+            for cand in pos_to_send:
+                code = cand.get("code")
+                pos_condition = cand.get("condition")
+                position_alert.mark_alert_sent(
+                    today, code, pos_condition, cfg,
+                    meta={"entry": cand.get("entry"), "price": cand.get("price"),
+                          "stop": cand.get("stop"), "target": cand.get("target"),
+                          "channels": ok_ch})
+                out["sent_positions"].append(
+                    {"code": code, "condition": pos_condition, "channels": ok_ch})
+                log.info("tea.alert position sent %s condition=%s channels=%s",
+                         code, pos_condition, ok_ch)
+                io.say(f"  ✓ 持仓提醒：{code} {cand.get('name')}"
+                       f"（{cand.get('condition_label') or pos_condition}）→ {','.join(ok_ch)}")
+            if total > 1:
+                log.info("tea.alert digest sent n=%d watch=%d positions=%d",
+                         total, len(watch_to_send), len(pos_to_send))
     out["position_scan"] = pos_scan
 
     total_sent = len(out["sent"]) + len(out["sent_positions"])
