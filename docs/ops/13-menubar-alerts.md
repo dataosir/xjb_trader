@@ -106,6 +106,9 @@ tea alert-feed --ack-all
 菜单里点「标记已读」会写 `alert_feed_ack.json`，下次读取即从 CLI/菜单/`menubar status`
 一起消失；同一天再次 `--test` / `--test-buy` 会重新出现（自检专用）。
 已读只隐藏当前这一波：条件回稳后再次满足会自动取消已读并重新计数；持续满足不会反复提醒。
+**止损例外**：标记已读后若下一轮扫描仍低于止损线，满 `alert.position_stop_realert_min`
+分钟（默认 30）会自动恢复未读并重新计数；止盈保持当天一次。该键设为 0 时止损也不自动恢复。
+旧版 ack 文件没有 `key_times` 的条目不会自动恢复，避免升级后突然冒出历史已读。
 已读条目不会丢：菜单「历史记录（今日已读 N）」可按卖点/买点回看当天明细，只保留当天，
 下个交易日首轮 `watch-alert` 清理旧 feed 后一并消失；`tea alert-feed --history` 查看同一份数据。
 
@@ -143,6 +146,7 @@ tea alert-feed --ack-all
 | 记录买入弹窗报「版本过旧」 | 同上：LaunchAgent ProgramArguments 缺参数，重装即可 |
 | 记录后持仓/提醒没变 | 看弹窗结果与 `logs/tea-menubar.err.log`；确认菜单与 CLI 同一 `TEA_HOME`；`tea pos` 核对 |
 | 已读后 CLI 仍显示 | 确认 CLI 与 App 用同一 `TEA_HOME`；`tea menubar status` 与 `tea alert-feed` 应一致 |
+| 止损已读一会儿又变红 | 冷却机制生效：满 `alert.position_stop_realert_min`（默认 30 分钟）仍低于止损线即恢复；不需要可设 0 |
 | 想看刚标记已读的提醒 | 菜单「历史记录」或 `tea alert-feed --history`；只保留当天，跨日不可追回 |
 | 退出后没有自动回来 | 正常退出不会重启；重新登录或 `tea menubar install` |
 | 想彻底删除 | `tea menubar uninstall && rm -rf ~/Applications/TEAAlerts.app` |

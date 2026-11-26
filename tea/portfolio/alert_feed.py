@@ -7,6 +7,7 @@ macOS 菜单栏 App 只读该文件；「已读」由 App 或 ``tea alert-feed -
 """
 from __future__ import annotations
 
+import datetime as _dt
 from datetime import timedelta
 from typing import Dict, List, Optional
 
@@ -141,8 +142,10 @@ def load_feed(cfg: Optional[Config] = None) -> dict:
 def load_ack(cfg: Optional[Config] = None) -> dict:
     data = utils.read_json(ack_path(cfg), default=None)
     if not isinstance(data, dict):
-        return {"date": "", "keys": []}
+        return {"date": "", "keys": [], "key_times": {}}
     data.setdefault("keys", [])
+    if not isinstance(data.get("key_times"), dict):
+        data["key_times"] = {}
     return data
 
 
@@ -150,11 +153,41 @@ def _item_key(date: str, code: str, condition: str) -> str:
     return f"{date}|{utils.norm_code(code)}|{condition}"
 
 
-def _acked_keys(cfg: Config, today: str) -> set:
+def _ack_entries(cfg: Config, today: str) -> "tuple[set, dict]":
+    """当日已读 key 与各自的标记时间（旧文件缺 key_times 时为空）。"""
     ack = load_ack(cfg)
     if str(ack.get("date") or "") != today:
-        return set()
-    return {str(k) for k in ack.get("keys") or []}
+        return set(), {}
+    keys = {str(k) for k in ack.get("keys") or []}
+    times = {str(k): str(v) for k, v in (ack.get("key_times") or {}).items()}
+    return keys, times
+
+
+def _acked_keys(cfg: Config, today: str) -> set:
+    return _ack_entries(cfg, today)[0]
+
+
+def stop_ack_cooldown_minutes(cfg: Optional[Config] = None) -> float:
+    """止损已读冷却：与邮件复提醒共用 ``alert.position_stop_realert_min``。"""
+    cfg = cfg or load_config()
+    try:
+        return max(0.0, float(cfg.get("alert.position_stop_realert_min", 30) or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _ack_age_minutes(stamp: Optional[str], now: _dt.datetime) -> Optional[float]:
+    try:
+        acked_at = _dt.datetime.strptime(str(stamp), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return None
+    ref = now
+    if acked_at.tzinfo is None and ref.tzinfo is not None:
+        acked_at = acked_at.replace(tzinfo=ref.tzinfo)
+    try:
+        return (ref - acked_at).total_seconds() / 60.0
+    except TypeError:
+        return None
 
 
 def visible_items(feed: Optional[dict] = None,
@@ -196,6 +229,8 @@ def _unack_keys(cfg: Config, today: str, keys, stamp: str) -> None:
         return
     drop = {str(k) for k in keys}
     ack["keys"] = sorted(k for k in ack.get("keys") or [] if str(k) not in drop)
+    ack["key_times"] = {str(k): v for k, v in (ack.get("key_times") or {}).items()
+                        if str(k) not in drop}
     ack["updated_at"] = stamp
     utils.write_json(ack_path(cfg), ack)
 
@@ -283,12 +318,23 @@ def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None
         for cand in buy_candidates or []:
             _upsert(items, today, cand, stamp, KIND_BUY, default_condition)
 
-    acked = _acked_keys(cfg, today)
+    acked, ack_times = _ack_entries(cfg, today)
+    cooldown = stop_ack_cooldown_minutes(cfg)
     reopened = []
     for key, rec in items.items():
+        if key not in acked:
+            continue
         prev = previous.get(key)
-        if (key in acked and prev is not None
-                and not prev.get("active", True) and rec.get("active")):
+        new_wave = (prev is not None and not prev.get("active", True)
+                    and rec.get("active"))
+        # 止损已读冷却：标记满 N 分钟且本轮仍触发（仍低于止损线）→ 恢复未读；
+        # 止盈不参与，保持当天一次。旧 ack 文件缺时间戳时不自动恢复。
+        aged = _ack_age_minutes(ack_times.get(key), now)
+        expired = (cooldown > 0 and rec.get("active") is True
+                   and rec.get("kind") == KIND_SELL
+                   and rec.get("condition") == CONDITION_STOP
+                   and aged is not None and aged >= cooldown)
+        if new_wave or expired:
             rec["acked"] = False
             reopened.append(key)
     _unack_keys(cfg, today, reopened, stamp)
@@ -343,12 +389,20 @@ def ack(cfg: Optional[Config] = None, codes: Optional[List[str]] = None,
     keys |= explicit
 
     ack_data = load_ack(cfg)
-    existing = set(ack_data.get("keys") or []) if str(ack_data.get("date") or "") == today else set()
+    same_day = str(ack_data.get("date") or "") == today
+    existing = set(ack_data.get("keys") or []) if same_day else set()
+    times = {str(k): str(v) for k, v in (ack_data.get("key_times") or {}).items()} \
+        if same_day else {}
     merged = existing | keys
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    for key in keys:
+        times[key] = stamp
+    times = {k: v for k, v in times.items() if k in merged}
     utils.write_json(ack_path(cfg), {
         "date": today,
         "keys": sorted(merged),
-        "updated_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "key_times": times,
+        "updated_at": stamp,
     })
 
     for rec in feed.get("items") or []:
@@ -443,6 +497,8 @@ def update_test(cfg: Optional[Config] = None, now=None,
     if str(ack.get("date") or "") == today:
         keys = [k for k in ack.get("keys") or [] if k != item["key"]]
         ack["keys"] = sorted(keys)
+        ack["key_times"] = {k: v for k, v in (ack.get("key_times") or {}).items()
+                            if k != item["key"]}
         ack["updated_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
         utils.write_json(ack_path(cfg), ack)
     feed.update({

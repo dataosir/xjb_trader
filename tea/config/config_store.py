@@ -777,6 +777,7 @@ DEFAULTS: Dict[str, Any] = {
         "position_exit_enabled": True,
         "position_fallback_stop": True,
         # 止损持续触发时的复提醒间隔（分钟）；0 = 当天只提醒一次
+        # 菜单栏止损「已读」也按此冷却：满 N 分钟仍触发会自动恢复未读
         "position_stop_realert_min": 30,
         # 止盈默认不再复提醒，避免同一价位反复发信
         "position_target_realert_min": 0,

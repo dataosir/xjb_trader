@@ -223,6 +223,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return Set(keys)
     }
 
+    private func loadAckTimes(date: String) -> [String: String] {
+        guard !date.isEmpty,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: ackPath)),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              asString(obj["date"]) == date,
+              let times = obj["key_times"] as? [String: String] else {
+            return [:]
+        }
+        return times
+    }
+
     private func reloadFeed() {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: feedPath)) else {
             feedError = "未找到提醒数据，先运行 tea watch-alert"
@@ -620,10 +631,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let stamp = formatter.string(from: Date())
+        var times = loadAckTimes(date: feedDate)
+        for key in keys { times[key] = stamp }
+        times = times.filter { merged.contains($0.key) }
         let payload: [String: Any] = [
             "date": feedDate,
             "keys": Array(merged).sorted(),
-            "updated_at": formatter.string(from: Date()),
+            "key_times": times,
+            "updated_at": stamp,
         ]
         if let data = try? JSONSerialization.data(withJSONObject: payload,
                                                   options: [.prettyPrinted, .sortedKeys]) {

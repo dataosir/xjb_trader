@@ -208,6 +208,52 @@ def check_alert_feed(t: Suite, cfg: Config) -> None:
     t.ok("旧买点已清理", all(r.get("code") != "600300"
                           for r in feed5.get("items") or []))
 
+    # ---- 止损已读冷却：满 30 分钟仍触发则恢复未读；止盈保持当天已读
+    for path in (af.feed_path(cfg), af.ack_path(cfg)):
+        if os.path.exists(path):
+            os.remove(path)
+    cool0 = now3 + _dt.timedelta(minutes=3)
+    target_cand = dict(_cand(code="600400", name="测试止盈", price=11.2),
+                       condition=af.CONDITION_TARGET,
+                       condition_label="止盈触发")
+    af.update(cfg, [_cand(code="600210", price=9.5), target_cand],
+              scan=_scan(cool0), now=cool0,
+              buy_candidates=[], buy_scan=_buy_scan(cool0))
+    keys = {r["code"]: r["key"] for r in af.load_feed(cfg).get("items") or []}
+    af.ack(cfg, keys=list(keys.values()), now=cool0)
+    t.eq("冷却前止损/止盈均隐藏", len(af.visible_items(cfg=cfg)), 0)
+    t.ok("已读记录带 key_times",
+         all(keys[code] in af.load_ack(cfg).get("key_times", {})
+             for code in ("600210", "600400")))
+
+    t29 = cool0 + _dt.timedelta(minutes=29)
+    af.update(cfg, [_cand(code="600210", price=9.5), target_cand],
+              scan=_scan(t29), now=t29,
+              buy_candidates=[], buy_scan=_buy_scan(t29))
+    t.eq("不满 30 分钟止损仍隐藏", len(af.visible_items(cfg=cfg)), 0)
+
+    t31 = cool0 + _dt.timedelta(minutes=31)
+    af.update(cfg, [_cand(code="600210", price=9.5), target_cand],
+              scan=_scan(t31), now=t31,
+              buy_candidates=[], buy_scan=_buy_scan(t31))
+    vis = af.visible_items(cfg=cfg)
+    t.eq("满 30 分钟止损恢复未读", len(vis), 1)
+    t.eq("恢复的是止损条目", vis[0].get("code") if vis else "", "600210")
+    hist = af.acked_items(cfg=cfg)
+    t.eq("止盈保持当天已读", len(hist), 1)
+    t.eq("止盈留在历史记录", hist[0].get("code") if hist else "", "600400")
+    t.ok("止损已从 ack 集合移除",
+         keys["600210"] not in af.load_ack(cfg).get("keys", []))
+    t.ok("止盈时间戳保留",
+         keys["600400"] in af.load_ack(cfg).get("key_times", {}))
+
+    # ---- 冷却到期但条件已回稳：不恢复；再次触发按新一波处理
+    af.ack(cfg, keys=[keys["600210"]], now=t31)
+    t62 = t31 + _dt.timedelta(minutes=31)
+    af.update(cfg, [target_cand], scan=_scan(t62), now=t62,
+              buy_candidates=[], buy_scan=_buy_scan(t62))
+    t.eq("条件回稳不自动恢复", len(af.visible_items(cfg=cfg)), 0)
+
     # ---- 安装自检：买/卖测试条目可共存
     test_buy = af.update_test(cfg, now=now3, kind=af.KIND_BUY)
     t.ok("测试买点可写入", any(i.get("test") and i.get("kind") == af.KIND_BUY
