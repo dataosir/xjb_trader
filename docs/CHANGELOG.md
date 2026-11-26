@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+### 持仓 · 菜单栏买点快捷记录买入 + 实盘补登（2026-11-26：提醒到账本不再断档）
+
+盘中看到买点并在券商成交后，不用再切终端补登持仓。菜单栏买点条目新增「记录买入」，
+写账本、移观察池、清买点提醒一次完成；菜单与 CLI 仍只登记成交，不产生任何委托：
+
+- **补登语义**（`tea/portfolio/portfolio.py` · `record_buy`）：新代码按 `add_manual_position` 建仓；
+  已持仓默认**加权平均加仓**（股数/成本/fee 累加，3/7 字段保持一致，止损止盈未传则保留、
+  传了按新均价重算）；`--replace` 覆盖原记录并保留 id/建仓时间。
+- **编排**（`tea/runtime/runner.py` · `record_buy`）：`--amount` 折整手（不足 1 手报错）；
+  显式给 `--price/--name` 时不联网；成功后只对该代码写**买点** key 已读（卖点保留）并
+  `watch_pool.remove`；`000000` 自检标的拒绝写入；可用资金变负只提示不阻断。
+- **CLI**（`tea buy-record`）：`--shares|--amount` 互斥、`--price/--name/--sl/--tp`、
+  `--replace`、`--no-sync`、`--date`；帮助与日常工作流命令表同步。
+- **菜单栏**（`TeaAlertBar.swift`）：买点（非历史）子菜单新增「记录买入（按股数）/（按金额）」，
+  NSAlert 填数量与成交价（预填建议挂单价），`Process` 直调 Python（不经 shell），回主线程提示结果并刷新。
+- **安装**（`menubar_setup.py`）：LaunchAgent 增加 `--python/--workdir/--tea-home/--tea-config`；
+  `tea menubar status` 增加「快捷记录买入：已配置/需重装」与源码陈旧提示；升级需重跑
+  `tea menubar install`。
+- **自测**：1305/1305 通过；新增新开/折股/加权加仓/覆盖/只清买点/自检标的拒绝断言。
+
 ### 报告 · 买卖点汇入日报/周报/SEED（2026-11-23：提醒记录不再只停在菜单栏）
 
 菜单栏的买卖点提醒现在会按日留存并进入报告，收盘复盘不用回翻菜单栏：

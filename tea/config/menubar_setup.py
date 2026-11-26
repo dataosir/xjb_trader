@@ -2,7 +2,8 @@
 
 把 ``packaging/menubar/TeaAlertBar.swift`` 编译成 ``~/Applications/TEAAlerts.app``，
 并注册 ``com.tea.alertbar`` LaunchAgent（RunAtLoad + KeepAlive）实现登录常驻。
-App 只读 ``alert_feed.json``，不参与扫描与交易判断。
+App 只读 ``alert_feed.json`` 展示提醒；买点条目可调用 ``tea buy-record``
+登记用户已成交的实盘买入，不参与行情抓取与交易判断。
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from typing import Optional
 
 from tea import __version__
 from tea.config.config_store import Config, load_config
+from tea.core import paths
 from tea.portfolio import alert_feed
 
 LABEL = "com.tea.alertbar"
@@ -36,6 +38,11 @@ def binary_path() -> Path:
 
 def source_path() -> Path:
     return Path(__file__).resolve().parents[2] / "packaging" / "menubar" / "TeaAlertBar.swift"
+
+
+def workdir() -> str:
+    """`python -m tea` 的落地目录（源码版仓库根）。"""
+    return str(Path(__file__).resolve().parents[2])
 
 
 def agent_path() -> Path:
@@ -71,7 +78,13 @@ def render_agent(cfg: Config) -> dict:
     logs = str(cfg.logs_dir())
     return {
         "Label": LABEL,
-        "ProgramArguments": [str(binary_path()), "--feed", alert_feed.feed_path(cfg)],
+        "ProgramArguments": [
+            str(binary_path()), "--feed", alert_feed.feed_path(cfg),
+            "--python", sys.executable,
+            "--workdir", workdir(),
+            "--tea-home", str(paths.data_dir()),
+            "--tea-config", cfg.path,
+        ],
         "RunAtLoad": True,
         # 崩溃自动拉起，但从菜单「退出」正常退出时不重启。
         "KeepAlive": {"SuccessfulExit": False},
@@ -79,6 +92,15 @@ def render_agent(cfg: Config) -> dict:
         "StandardOutPath": os.path.join(logs, "tea-menubar.log"),
         "StandardErrorPath": os.path.join(logs, "tea-menubar.err.log"),
     }
+
+
+def _agent_args() -> list:
+    try:
+        with open(agent_path(), "rb") as fh:
+            data = plistlib.load(fh)
+    except (OSError, plistlib.InvalidFileException):
+        return []
+    return [str(a) for a in (data or {}).get("ProgramArguments") or []]
 
 
 def build(cfg: Config, io) -> Path:
@@ -209,6 +231,13 @@ def status(cfg: Config, io) -> int:
     io.say(f"  平台：{sys.platform}")
     io.say(f"  App：{'已安装' if binary_path().exists() else '未安装'}　{app}")
     io.say(f"  源码：{'就绪' if src.is_file() else '缺失'}　{src}")
+    stale = (src.is_file() and binary_path().is_file()
+             and src.stat().st_mtime > binary_path().stat().st_mtime)
+    if stale:
+        io.say("  ! 源码比 App 新，需重装：tea menubar install")
+    args = _agent_args()
+    quick_ready = "--python" in args and "--workdir" in args
+    io.say(f"  快捷记录买入：{'已配置' if quick_ready else '需重装（tea menubar install）'}")
     io.say(f"  swiftc：{find_swiftc() or '缺失（xcode-select --install）'}")
     io.say(f"  LaunchAgent：{'已加载' if _agent_loaded() else '未加载'}　{plist}")
     io.say(f"  待读提醒：{len(items)} 条（卖点 {sells} / 买点 {buys}）"

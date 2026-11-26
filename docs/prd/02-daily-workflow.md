@@ -15,7 +15,7 @@
 | 收盘后 / 隔夜 | 跟涨回填 + 观察池 + 当日累积 | `review` / 菜单 `9`（进菜单亦可自动轻量回填） | F11 / F10 |
 | **T+1 14:00–14:45** | 唯一买入窗口，执行计划内标的；周五谨慎，尽量不开新仓（好机会仍可执行） | `run <代码>` / 准入▸ | F02 / F08 / F09 |
 | 盘中任意（演练） | 只算不买 | `eval <代码>` / 准入▸ | F04 / F08 |
-| 持仓管理 | 确认仓 / 平仓 / 流水 | `add-confirm` / `close` / `trades` / 持仓▸ | F09 |
+| 持仓管理 | 实盘成交补登 / 确认仓 / 平仓 / 流水 | `buy-record` / `add-confirm` / `close` / `trades` / 持仓▸ / 菜单栏买点「记录买入」 | F09 / F19 |
 
 > 窗口类限制可用 `--any-time`（仅演练）或配置调整；生产纪律默认开启。
 
@@ -59,7 +59,7 @@
 | `winrate-scan` | F05 |
 | `plan` / `plan-check` / `plan-clear` | F07 |
 | `run` / `eval` | F08（+ F02/F04） |
-| `pos` / `pos-add` / `pos-rm` / `capital` / `add-confirm` / `close` | F09 |
+| `pos` / `pos-add` / `pos-rm` / `capital` / `add-confirm` / `close` / `buy-record` | F09 |
 | `watch` | F10 |
 | `watch-alert` | F16（+ F10） |
 | `weekly-email` | F17（+ F12） |
@@ -73,7 +73,8 @@
 
 1. `seed-plan`：预期「可买」更少（突破+过热禁买）；收尾自动轻量回填，控制台只留一行数量摘要。  
 2. `plan-check`：确认板块/要素未漂移。  
-3. 次日窗口 `run`：计划内代码；通过后手动下单，再用 `pos-add` 或引擎登记路径补登。  
+3. 次日窗口 `run`：计划内代码；通过后手动下单，再用 `pos-add` / `buy-record` 补登
+   （盘中从菜单栏买点成交可直接点「记录买入」）。  
 4. 隔日/盘后仍建议跑一次全量 `review`（观察池 + 累积）；轻量自动回填不替代它。  
 5. 可选 `winrate-scan`：影子通道对照，**不写计划**。
 

@@ -213,6 +213,71 @@ def add_manual_position(code: str, name: str, shares: int, entry: float,
     return {"pos": pos, "updated": False}
 
 
+def record_buy(code: str, name: str, shares: int, price: float,
+               cfg: Optional[Config] = None, sl_pct: Optional[float] = None,
+               tp_pct: Optional[float] = None, replace: bool = False,
+               opened_date: Optional[str] = None) -> dict:
+    """登记实盘买入：同代码默认加仓（加权平均成本），replace=True 覆盖原记录。
+
+    覆盖复用 add_manual_position（保留 id 与建仓时间）；加仓保留原止损/止盈，
+    除非显式给出新的 sl_pct/tp_pct（按加仓后的新均价重算）。
+    """
+    cfg = cfg or load_config()
+    code = utils.norm_code(code)
+    shares = int(shares)
+    price = float(price)
+    if shares <= 0:
+        raise ValueError("买入股数必须大于 0")
+    if price <= 0:
+        raise ValueError("成交价必须大于 0")
+
+    st = load_state(cfg)
+    existing = next((p for p in st.get("positions", []) if p.get("code") == code), None)
+    if existing is None:
+        res = add_manual_position(code, name, shares, price, cfg,
+                                  sl_pct=sl_pct, tp_pct=tp_pct,
+                                  opened_date=opened_date)
+        return {"pos": res["pos"], "created": True, "replaced": False,
+                "added_shares": shares, "added_amount": round(shares * price, 2)}
+    if replace:
+        res = add_manual_position(code, name, shares, price, cfg,
+                                  sl_pct=sl_pct, tp_pct=tp_pct,
+                                  opened_date=opened_date)
+        return {"pos": res["pos"], "created": False, "replaced": True,
+                "added_shares": shares, "added_amount": round(shares * price, 2)}
+
+    old_shares = int(existing.get("shares") or 0)
+    total_shares = old_shares + shares
+    total_cost = position_cost(existing) + shares * price
+    entry = total_cost / total_shares if total_shares else price
+    existing["shares"] = total_shares
+    existing["entry"] = round(entry, 4)
+    existing["cost"] = round(total_cost, 2)
+    existing["fee"] = round(float(existing.get("fee") or 0)
+                            + fees(shares * price, "buy", cfg), 2)
+    if existing.get("stage") == STAGE_GRAY:
+        full = max(int(existing.get("full_shares") or 0), total_shares)
+        gray = min(int(existing.get("gray_shares") or 0) + shares, full)
+        existing["full_shares"] = full
+        existing["gray_shares"] = gray
+        existing["confirm_shares"] = max(0, full - gray)
+    else:
+        existing["full_shares"] = total_shares
+        existing["gray_shares"] = total_shares
+        existing["confirm_shares"] = 0
+    if sl_pct is not None:
+        existing["sl_pct"] = sl_pct
+        existing["stop"] = round(entry * (1 - sl_pct / 100.0), 4)
+    if tp_pct is not None:
+        existing["tp_pct"] = tp_pct
+        existing["target"] = round(entry * (1 + tp_pct / 100.0), 4)
+    existing["name"] = name or existing.get("name") or code
+    existing["last_added_at"] = utils.now().strftime("%Y-%m-%d %H:%M:%S")
+    save_state(st, cfg)
+    return {"pos": existing, "created": False, "replaced": False,
+            "added_shares": shares, "added_amount": round(shares * price, 2)}
+
+
 def add_confirm(code: str, price: float, cfg: Optional[Config] = None) -> Optional[dict]:
     """确认仓补足 70%。"""
     cfg = cfg or load_config()

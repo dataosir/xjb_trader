@@ -8,7 +8,8 @@
 
 - `run` 通过后登记约 30% 试错仓。  
 - 突破确认：`add-confirm` 补约 70%。  
-- 实盘已买：`pos-add` 补登；卖出：`close`。  
+- 实盘已买：`pos-add` 补登；盘中从菜单栏买点提醒成交时用 `buy-record` 快捷补登
+  （按股数或按金额，默认加权加仓，`--replace` 覆盖）；卖出：`close`。  
 - `pos` / `capital` 查看盈亏与种子对照。
 
 ## 3. 功能范围
@@ -17,6 +18,7 @@
 
 - 总资金读写  
 - 持仓增删、确认仓、平仓（全平/部分）  
+- 实盘成交快速补登 `buy-record`（新开/加权加仓/覆盖；可按金额折整手）  
 - 交易流水  
 - 持仓与当日种子命中对照展示  
 
@@ -30,8 +32,12 @@
 1. 资金乘数由天气姿态夹紧后计算建议股数。  
 2. 开仓登记占用资金；平仓释放并记 PnL。  
 3. 流水追加，供 `stats`/`weekly`。  
+4. `buy-record`：同一代码默认加仓——股数累加、按总成本算加权均价、`fee` 逐笔累加；
+   未显式给止损止盈时保留原值，给了则按新均价重算 `stop`/`target`；`--replace` 覆盖原记录
+   （保留 id 与建仓时间）。补登只写账本，不产生委托；菜单栏调用时成功后移出观察池并只清买点提醒。
 
 **边界**：股数/价格以用户输入或现价为准；行情延迟可能导致账本与实盘短暂不一致——以用户确认为准。
+加仓非幂等，重复登记需用 `--replace` 修正；补登不会自动下单或平仓。
 
 ## 5. 关键配置键
 
@@ -44,8 +50,8 @@
 ## 6. 代码锚点
 
 - `tea/portfolio/portfolio.py` / `trades.py`  
-- `tea/runtime/runner.py` · `confirm_position` / `close_trade` / `buy_plan_item` / `holdings_review`  
-- CLI：`pos` / `pos-add` / `pos-rm` / `capital` / `add-confirm` / `close` / `trades`
+- `tea/runtime/runner.py` · `confirm_position` / `close_trade` / `buy_plan_item` / `record_buy` / `holdings_review`  
+- CLI：`pos` / `pos-add` / `pos-rm` / `capital` / `add-confirm` / `close` / `buy-record` / `trades`
 
 ## 7. 验收标准
 
@@ -53,6 +59,8 @@
 - [ ] 平仓后资金回笼与流水一致  
 - [ ] `pos` 展示含种子对照时用 `COLOR_SEED` 而非盈亏色  
 - [ ] 相关 selftest 覆盖仓位算术  
+- [ ] `buy-record` 覆盖新开/整数手折股/加权加仓/覆盖语义；只清买点提醒、不动卖点
+- [ ] `buy-record` 不触发下单/平仓，`000000` 自检标的拒绝写入
 
 ## 8. 已知缺口 / 待迭代
 

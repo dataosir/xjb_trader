@@ -1283,6 +1283,97 @@ def buy_plan_item(code: str, shares: int, entry: Optional[float] = None,
     return res["pos"]
 
 
+def record_buy(code: str, shares: Optional[int] = None, amount: Optional[float] = None,
+               price: Optional[float] = None, name: Optional[str] = None,
+               sl_pct: Optional[float] = None, tp_pct: Optional[float] = None,
+               replace: bool = False, sync: bool = True,
+               opened_date: Optional[str] = None,
+               cfg: Optional[Config] = None, market: Optional[Market] = None,
+               io: Optional[IO] = None) -> Optional[dict]:
+    """登记实盘买入：按股数或总金额，默认加仓加权平均。
+
+    记录后默认同步：移出观察池 + 只清当日该代码的买点提醒（卖点保留）。
+    只登记账本，不触发任何下单动作。
+    """
+    cfg = cfg or load_config()
+    io = io or IO()
+    code = utils.norm_code(code)
+    if not code:
+        io.say("  ✗ 股票代码为空")
+        return None
+    if code == "000000":
+        io.say("  ✗ 000000 是菜单栏自检测试标的，不写入持仓")
+        return None
+    if (shares is None) == (amount is None):
+        io.say("  ✗ 股数与总金额必须二选一")
+        return None
+
+    mk = market or Market(cfg)
+    if price is None:
+        try:
+            price = (mk.get_quote(code) or {}).get("price")
+        except Exception as exc:
+            io.say(f"  ✗ 取不到 {code} 现价：{exc}")
+            return None
+    try:
+        price = float(price)
+    except (TypeError, ValueError):
+        price = 0.0
+    if price <= 0:
+        io.say(f"  ✗ {code} 成交价无效，请用 --price 指定")
+        return None
+
+    if amount is not None:
+        lot = int(cfg.get("position.lot_size", 100))
+        shares = utils.round_lot(float(amount) / price, lot)
+        if shares < lot:
+            io.say(f"  ✗ 总金额 {utils.money(amount)} 不足 1 手"
+                   f"（{utils.num(price)} × {lot} 股）")
+            return None
+    shares = int(shares)
+    if shares <= 0:
+        io.say("  ✗ 买入股数必须大于 0")
+        return None
+
+    if not name:
+        try:
+            name = (mk.get_quote(code) or {}).get("name") or code
+        except Exception:
+            name = code
+    res = portfolio.record_buy(code, name, shares, price, cfg,
+                               sl_pct=sl_pct, tp_pct=tp_pct,
+                               replace=replace, opened_date=opened_date)
+    pos = res["pos"]
+    verb = "新录入" if res.get("created") else ("覆盖" if res.get("replaced") else "加仓")
+    io.say(f"  ✓ 已{verb} {code} {pos.get('name')}：本次 {shares} 股 @ {utils.num(price)}"
+           f"（{utils.money(shares * price)}）")
+    io.say(f"    当前持仓 {pos.get('shares')} 股 @ 均价 {utils.num(pos.get('entry'))}"
+           f"　止损 {utils.num(pos.get('stop'))} / 止盈 {utils.num(pos.get('target'))}")
+
+    if sync:
+        feed = alert_feed.load_feed(cfg)
+        today = utils.today_str()
+        buy_keys = [str(r.get("key")) for r in feed.get("items") or []
+                    if r.get("date") == today
+                    and utils.norm_code(r.get("code") or "") == code
+                    and r.get("kind") == alert_feed.KIND_BUY
+                    and r.get("key")]
+        if buy_keys:
+            acked = alert_feed.ack(cfg, keys=buy_keys)
+            io.say(f"    已清今日买点提醒 {acked.get('acked', 0)} 条（卖点保留）")
+        removed = watch_pool.remove(code, "已买入记录", cfg)
+        if removed:
+            io.say(f"    已移出观察池（{removed.get('track') or '—'}）")
+
+    accumulator.note(
+        f"记录买入 {code} {pos.get('name')}：{shares} 股 @ {utils.num(price)}"
+        f"（{verb}，持仓 {pos.get('shares')} 股 @ {utils.num(pos.get('entry'))}）", cfg)
+    cash = portfolio.available_cash(cfg)
+    if cash < 0:
+        io.say(f"  ! 可用资金为负（{utils.money(cash)}），仅提示不阻断")
+    return res
+
+
 def holdings_review(cfg: Optional[Config] = None, market: Optional[Market] = None,
                     io: Optional[IO] = None) -> dict:
     """持仓盈亏 + 种子历史对照：逐只拉现价算浮动盈亏，并回溯是否被种子选过。

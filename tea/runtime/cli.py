@@ -14,6 +14,7 @@
   tea alert-feed           菜单栏盘中提醒数据（买点+卖点：查看 / 历史 / 已读 / 测试）
   tea menubar              macOS 菜单栏盘中提醒（安装 / 卸载 / 状态）
   tea status / weather / pos / trades / stats / weekly
+  tea buy-record            记录实盘买入（按股数/总金额；默认加仓加权平均）
   tea setup                配置向导（首次启动自动进入）
   tea setup-email          邮件提醒邮箱配置（163 SMTP）
   tea setup-notify         观察池提醒通道（macOS 弹窗 + Bark Push）
@@ -335,6 +336,16 @@ def cmd_pos(args, cfg: Config) -> int:
     io.say(f"  总资金 {utils.money(portfolio.get_capital(cfg))}"
            f"　可用 {utils.money(portfolio.available_cash(cfg))}")
     return 0
+
+
+def cmd_buy_record(args, cfg: Config) -> int:
+    io = _io()
+    res = runner.record_buy(args.code, shares=args.shares, amount=args.amount,
+                            price=args.price, name=args.name,
+                            sl_pct=args.sl, tp_pct=args.tp,
+                            replace=args.replace, sync=not args.no_sync,
+                            opened_date=args.date, cfg=cfg, io=io)
+    return 0 if res else 1
 
 
 def cmd_pos_add(args, cfg: Config) -> int:
@@ -1094,6 +1105,22 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--sl", type=float, help="止损百分比")
     pa.add_argument("--tp", type=float, help="止盈百分比")
     pa.set_defaults(func=cmd_pos_add)
+
+    br = sub.add_parser("buy-record", help="记录实盘买入（按股数/总金额；默认加仓加权平均）")
+    br.add_argument("code")
+    br_amt = br.add_mutually_exclusive_group(required=True)
+    br_amt.add_argument("--shares", type=int, help="买入股数")
+    br_amt.add_argument("--amount", type=float, help="投入总金额（按成交价折 100 股整数倍）")
+    br.add_argument("--price", type=float, help="成交价（默认取现价）")
+    br.add_argument("--name", help="股票名（默认自动取行情）")
+    br.add_argument("--sl", type=float, help="止损百分比（按新均价重算）")
+    br.add_argument("--tp", type=float, help="止盈百分比（按新均价重算）")
+    br.add_argument("--replace", action="store_true",
+                    help="覆盖原持仓记录（默认加仓加权平均）")
+    br.add_argument("--no-sync", action="store_true",
+                    help="不移出观察池、不清买点提醒")
+    br.add_argument("--date", help="建仓日 YYYY-MM-DD（默认今天）")
+    br.set_defaults(func=cmd_buy_record)
 
     pr = sub.add_parser("pos-rm", help="删除一条持仓记录")
     pr.add_argument("code")

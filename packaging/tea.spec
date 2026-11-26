@@ -60,6 +60,7 @@ HIDDEN = [
     "tea.tests.checks",
     "tea.tests.checks.alert_feed",
     "tea.tests.checks.followthrough",
+    "tea.tests.checks.portfolio",
     "tea.tests.checks.screening",
     "tea.tests.checks.reporting",
     "tea.tests.checks.timing",

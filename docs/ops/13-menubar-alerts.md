@@ -11,7 +11,8 @@
 有未读提醒时显示红色 `TEA N`（买卖合并计数），点开按「卖点 / 买点」分节查看，
 处理完点「标记已读」。
 
-App 只读 `data/alert_feed.json`，不联网、不下单、不平仓。
+App 只读 `data/alert_feed.json`，不联网、不下单、不平仓；买点条目可在菜单里**登记已成交实盘**
+（`tea buy-record`），只写账本，不触发任何委托。
 
 ---
 
@@ -43,6 +44,40 @@ tea menubar uninstall
 > 需要 macOS 的 Xcode Command Line Tools（`xcode-select --install`）提供 `swiftc`。
 > 不想自启可覆盖 App 路径后手动打开：`TEA_MENUBAR_APP=...`，或直接
 > `open ~/Applications/TEAAlerts.app`。
+>
+> 升级过 App 源码（例如新增「记录买入」）后必须重跑 `tea menubar install`：
+> LaunchAgent 不会重读 plist，KeepAlive 也只会拉起旧二进制。`tea menubar status`
+> 会提示「源码比 App 新，需重装」与「快捷记录买入：已配置/需重装」。
+
+---
+
+## 2.1 菜单栏记录买入
+
+买点子菜单（非历史记录）有「记录买入（按股数）…」与「记录买入（按金额）…」：
+
+- 弹窗填数量与成交价；成交价预填提醒里的建议挂单价（`order_price`，缺省用现价）。
+  名称与止损/止盈（默认 6% / 15%）随提醒带入，后台直接调 Python，不联网。
+- 同一代码默认**加权平均加仓**；覆盖原记录需用 CLI `--replace`（菜单不提供，避免误覆盖）。
+- 成功后该票移出观察池、只清当天**买点**提醒，卖点提醒保留；菜单立即刷新。
+- 菜单记录非幂等：条目成功后即从买点区消失，双击有 `recording` 防护；补错用 `--replace` 修正。
+
+等价的 CLI（也是菜单底层调用的命令）：
+
+```bash
+# 按股数（新开仓；已持仓则加权加仓）
+tea buy-record 001337 --shares 200 --price 31.75 --name 四川黄金 --sl 6 --tp 15
+
+# 按金额（折整手；不足 1 手报错）
+tea buy-record 001337 --amount 6350 --price 31.75 --name 四川黄金
+
+# 覆盖原记录（保留 id / 建仓时间）
+tea buy-record 002716 --shares 1500 --price 6.54 --name 湖南白银 --replace
+
+# 只记账，不移观察池、不清买点
+tea buy-record 001337 --shares 200 --price 31.75 --no-sync
+```
+
+自检标的 `000000` 在 Python 侧拒绝写入，可用于验证菜单弹窗与子进程链路而不产生假持仓。
 
 ---
 
@@ -74,6 +109,9 @@ tea alert-feed --ack-all
 已读条目不会丢：菜单「历史记录（今日已读 N）」可按卖点/买点回看当天明细，只保留当天，
 下个交易日首轮 `watch-alert` 清理旧 feed 后一并消失；`tea alert-feed --history` 查看同一份数据。
 
+验证「记录买入」链路：`tea alert-feed --test-buy` 后点买点里的「记录买入」，应看到
+「000000 是菜单栏自检测试标的，不写入持仓」——说明弹窗、子进程与配置都通，且不会产生假持仓。
+
 ---
 
 ## 4. 与盘中扫描的关系
@@ -101,6 +139,9 @@ tea alert-feed --ack-all
 | 安装报找不到 swiftc | `xcode-select --install` 后重试 |
 | 计数一直是 0 | `tea alert-feed` 看是否有条目；确认 `watch-alert` 盘中在跑（`logs/tea.log` 的 `tea.alert`） |
 | 菜单里买卖混在一起/买点无明细 | 旧 App 不认识 `schema=2`；重新 `tea menubar install` 编译新版 |
+| 买点里没有「记录买入」 | App 比源码旧或 LaunchAgent 缺 `--python/--workdir`；`tea menubar status` 看「快捷记录买入」，重跑 `tea menubar install` |
+| 记录买入弹窗报「版本过旧」 | 同上：LaunchAgent ProgramArguments 缺参数，重装即可 |
+| 记录后持仓/提醒没变 | 看弹窗结果与 `logs/tea-menubar.err.log`；确认菜单与 CLI 同一 `TEA_HOME`；`tea pos` 核对 |
 | 已读后 CLI 仍显示 | 确认 CLI 与 App 用同一 `TEA_HOME`；`tea menubar status` 与 `tea alert-feed` 应一致 |
 | 想看刚标记已读的提醒 | 菜单「历史记录」或 `tea alert-feed --history`；只保留当天，跨日不可追回 |
 | 退出后没有自动回来 | 正常退出不会重启；重新登录或 `tea menubar install` |

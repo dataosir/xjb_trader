@@ -66,6 +66,8 @@ struct AlertItem {
     let passThreshold: Double?
     let pullbackDrop: Double?
     let pullbackDays: Int?
+    let slPct: Double?
+    let tpPct: Double?
     let firstSeen: String
     let lastSeen: String
     let active: Bool
@@ -112,11 +114,29 @@ struct AlertItem {
         let pb = dict["pullback"] as? [String: Any]
         self.pullbackDrop = asDouble(pb?["drop"])
         self.pullbackDays = (pb?["days"] as? NSNumber)?.intValue
+        self.slPct = asDouble(dict["sl_pct"])
+        self.tpPct = asDouble(dict["tp_pct"])
         self.firstSeen = asString(dict["first_seen"])
         self.lastSeen = asString(dict["last_seen"])
         self.active = (dict["active"] as? Bool) ?? true
         self.isTest = (dict["test"] as? Bool) ?? false
         self.body = asString(dict["body"])
+    }
+}
+
+final class BuyAction: NSObject {
+    let code: String
+    let name: String
+    let price: Double?
+    let slPct: Double?
+    let tpPct: Double?
+
+    init(alert: AlertItem) {
+        self.code = alert.code
+        self.name = alert.name
+        self.price = alert.orderPrice ?? alert.price
+        self.slPct = alert.slPct
+        self.tpPct = alert.tpPct
     }
 }
 
@@ -126,6 +146,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timer: Timer?
     private var feedPath = ""
     private var ackPath = ""
+    private var cliPython = ""
+    private var cliWorkdir = ""
+    private var teaHome = ""
+    private var teaConfig = ""
+    private var recording = false
     private var items: [AlertItem] = []
     private var historyItems: [AlertItem] = []
     private var feedDate = ""
@@ -164,12 +189,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let args = CommandLine.arguments
         var i = 1
         while i < args.count {
-            if args[i] == "--feed", i + 1 < args.count {
-                feed = args[i + 1]
-                i += 2
+            let flag = args[i]
+            var value: String?
+            if i + 1 < args.count { value = args[i + 1] }
+            switch flag {
+            case "--feed": feed = value ?? feed
+            case "--python": cliPython = value ?? cliPython
+            case "--workdir": cliWorkdir = value ?? cliWorkdir
+            case "--tea-home": teaHome = value ?? teaHome
+            case "--tea-config": teaConfig = value ?? teaConfig
+            default:
+                i += 1
                 continue
             }
-            i += 1
+            i += 2
         }
         if feed.isEmpty {
             feed = (NSHomeDirectory() as NSString).appendingPathComponent(".tea/data/alert_feed.json")
@@ -377,6 +410,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sub.addItem(disabled("轨道 \(alert.track)"))
             }
         }
+        if alert.kind != "sell" && !history {
+            sub.addItem(.separator())
+            let byShares = NSMenuItem(title: "记录买入（按股数）…",
+                                      action: #selector(recordBuyByShares(_:)), keyEquivalent: "")
+            byShares.target = self
+            byShares.representedObject = BuyAction(alert: alert)
+            sub.addItem(byShares)
+
+            let byAmount = NSMenuItem(title: "记录买入（按金额）…",
+                                      action: #selector(recordBuyByAmount(_:)), keyEquivalent: "")
+            byAmount.target = self
+            byAmount.representedObject = BuyAction(alert: alert)
+            sub.addItem(byAmount)
+        }
         if !alert.firstSeen.isEmpty || !alert.lastSeen.isEmpty {
             sub.addItem(disabled("首次 \(alert.firstSeen) · 最近 \(alert.lastSeen)"))
         }
@@ -410,6 +457,137 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         root.submenu = sub
         return root
+    }
+
+    @objc private func recordBuyByShares(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? BuyAction else { return }
+        promptBuy(action, byAmount: false)
+    }
+
+    @objc private func recordBuyByAmount(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? BuyAction else { return }
+        promptBuy(action, byAmount: true)
+    }
+
+    private func promptBuy(_ action: BuyAction, byAmount: Bool) {
+        guard !cliPython.isEmpty, !cliWorkdir.isEmpty else {
+            showMessage("无法记录买入", "菜单栏 App 版本过旧：请重新运行 tea menubar install",
+                        warning: true)
+            return
+        }
+        if recording { return }
+
+        let dialog = NSAlert()
+        dialog.messageText = "记录买入 \(action.code) \(action.name)"
+        dialog.informativeText = byAmount
+            ? "输入本次投入总金额和实际成交价；股数按 100 股整数倍折算。"
+            : "输入本次买入股数和实际成交价。"
+        dialog.alertStyle = .informational
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 64))
+        let label1 = NSTextField(labelWithString: byAmount ? "总金额（元）" : "股数")
+        label1.frame = NSRect(x: 0, y: 38, width: 80, height: 18)
+        let field1 = NSTextField(frame: NSRect(x: 86, y: 34, width: 170, height: 24))
+        field1.placeholderString = byAmount ? "例如 10000" : "例如 200"
+        let label2 = NSTextField(labelWithString: "成交价")
+        label2.frame = NSRect(x: 0, y: 6, width: 80, height: 18)
+        let field2 = NSTextField(frame: NSRect(x: 86, y: 2, width: 170, height: 24))
+        if let price = action.price, price > 0 {
+            field2.stringValue = String(format: "%.2f", price)
+        }
+        box.addSubview(label1)
+        box.addSubview(field1)
+        box.addSubview(label2)
+        box.addSubview(field2)
+        dialog.accessoryView = box
+        dialog.addButton(withTitle: "记录")
+        dialog.addButton(withTitle: "取消")
+        dialog.window.initialFirstResponder = field1
+
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
+
+        let raw = field1.stringValue.trimmingCharacters(in: .whitespaces)
+        let priceRaw = field2.stringValue.trimmingCharacters(in: .whitespaces)
+        guard let price = Double(priceRaw), price > 0 else {
+            showMessage("成交价无效", "请重新输入大于 0 的数字。", warning: true)
+            return
+        }
+        guard let number = Double(raw), number > 0 else {
+            showMessage(byAmount ? "总金额无效" : "股数无效",
+                        "请重新输入大于 0 的数字。", warning: true)
+            return
+        }
+        if !byAmount && number != number.rounded() {
+            showMessage("股数无效", "股数必须是整数。", warning: true)
+            return
+        }
+
+        let flag = byAmount ? "--amount" : "--shares"
+        let value = byAmount ? String(format: "%.2f", number) : String(format: "%.0f", number)
+        var args = ["-m", "tea", "buy-record", action.code, flag, value,
+                    "--price", String(format: "%.2f", price), "--name", action.name]
+        if let sl = action.slPct {
+            args.append(contentsOf: ["--sl", String(format: "%.2f", sl)])
+        }
+        if let tp = action.tpPct {
+            args.append(contentsOf: ["--tp", String(format: "%.2f", tp)])
+        }
+
+        recording = true
+        runBuyCommand(args, title: "\(action.code) \(action.name)")
+    }
+
+    private func runBuyCommand(_ args: [String], title: String) {
+        let python = cliPython
+        let workdir = cliWorkdir
+        let home = teaHome
+        let config = teaConfig
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: python)
+            proc.arguments = args
+            proc.currentDirectoryURL = URL(fileURLWithPath: workdir)
+            var env = ProcessInfo.processInfo.environment
+            if !home.isEmpty { env["TEA_HOME"] = home }
+            if !config.isEmpty { env["TEA_CONFIG"] = config }
+            env["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            proc.environment = env
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+
+            var output = ""
+            var failed = false
+            do {
+                try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                output = String(data: data, encoding: .utf8) ?? ""
+                proc.waitUntilExit()
+                failed = proc.terminationStatus != 0
+            } catch {
+                output = "启动记录命令失败：\(error)"
+                failed = true
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.recording = false
+                let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.showMessage(failed ? "记录失败" : "已记录买入 \(title)",
+                                 text.isEmpty ? "命令没有输出。" : text,
+                                 warning: failed)
+                self.reloadFeed()
+                self.updateTitle()
+            }
+        }
+    }
+
+    private func showMessage(_ title: String, _ body: String, warning: Bool) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = body
+        alert.alertStyle = warning ? .warning : .informational
+        alert.addButton(withTitle: "好")
+        alert.runModal()
     }
 
     @objc private func copyCode(_ sender: NSMenuItem) {

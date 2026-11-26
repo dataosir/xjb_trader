@@ -5034,6 +5034,8 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         check_watch_track_prune(t, c)
         from tea.tests.checks.alert_feed import check_alert_feed
         check_alert_feed(t, c)
+        from tea.tests.checks.portfolio import check_buy_record
+        check_buy_record(t, c)
         check_pricetrack(t, c, mk)
         check_watch_alert(t, c)
         check_position_alert(t, c, mk)

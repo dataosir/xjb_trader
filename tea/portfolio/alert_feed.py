@@ -323,11 +323,13 @@ def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None
 
 
 def ack(cfg: Optional[Config] = None, codes: Optional[List[str]] = None,
-        all_items: bool = False, now=None) -> dict:
-    """标记已读：``all_items=True`` 清空当日；否则按代码标记该代码全部条件。
+        all_items: bool = False, keys: Optional[List[str]] = None, now=None) -> dict:
+    """标记已读：``all_items=True`` 清空当日；``keys`` 按 key 精确标记；
+    否则按代码标记该代码全部条件。
 
-    按代码标记会同时清掉同一代码的买点与卖点；菜单栏按 key 精确标记。
-    feed 中保留已读占位记录，读时过滤；同一条件回稳后再次触发会自动重新出现。
+    按代码标记会同时清掉同一代码的买点与卖点；菜单栏与买入登记用 ``keys``
+    只清指定条目（例如只清买点、保留卖点）。feed 中保留已读占位记录，读时
+    过滤；同一条件回稳后再次触发会自动重新出现。
     """
     cfg = cfg or load_config()
     now = now or utils.now()
@@ -335,8 +337,10 @@ def ack(cfg: Optional[Config] = None, codes: Optional[List[str]] = None,
     feed = load_feed(cfg)
     items = [r for r in feed.get("items") or [] if str(r.get("date") or "") == today]
     want = {utils.norm_code(c) for c in (codes or []) if c}
+    explicit = {str(k) for k in (keys or []) if k}
     keys = {str(r.get("key")) for r in items
             if all_items or utils.norm_code(r.get("code") or "") in want}
+    keys |= explicit
 
     ack_data = load_ack(cfg)
     existing = set(ack_data.get("keys") or []) if str(ack_data.get("date") or "") == today else set()

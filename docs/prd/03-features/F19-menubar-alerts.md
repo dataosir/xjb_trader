@@ -6,9 +6,10 @@ F16 的盘中提醒（观察池买点 + 持仓卖点）走邮件，F18 补了 ma
 右上角弹窗又容易被随手忽略。本功能把**观察池买点**与**持仓止损/止盈**落到一个常驻、可回看的入口：
 macOS 菜单栏图标。
 
-菜单栏只读扫描结果，不参与行情抓取与交易判断；**只提醒，不自动下单/卖出**。
-当天触发记录同时按日快照留存（默认 90 天），供日终运维摘要、周报与 SEED 报告引用，
-避免「提醒过但事后查不到」。
+菜单栏只读扫描结果，不参与行情抓取与交易判断；**只提醒、只登记，不自动下单/卖出**。
+买点提醒还提供「记录买入」快捷入口：用户已在券商成交后，在菜单里填股数或金额即可补登持仓，
+后续止损/止盈跟踪不断档。当天触发记录同时按日快照留存（默认 90 天），供日终运维摘要、周报与
+SEED 报告引用，避免「提醒过但事后查不到」。
 
 ## 2. 用户故事 / 场景
 
@@ -16,6 +17,8 @@ macOS 菜单栏图标。
   点开即可看到代码、现价、建议挂单价、止损/止盈与预审信息。
 - 盘中持仓跌破止损，菜单栏同时保留卖点条目，点开可看现价、成本、浮亏与止损/止盈价。
 - 同一天买卖点同时触发时，标题显示总计数 N；菜单按「卖点 / 买点」分节列出。
+- 看到买点后已在券商成交：在买点条目里点「记录买入（按股数）」或「记录买入（按金额）」，
+  填成交价与数量，菜单立即写账本；该票移出观察池、当天买点提醒自动标记已读，卖点提醒不受影响。
 - 没空处理时先留着；处理完（或确认只是一次插针）在菜单里点「标记已读」，计数清零。
   若之后条件回稳、再重新满足，会视为新一波自动取消已读并再次提醒；持续满足不会反复打扰。
 - 当天条件不再满足后记录仍保留（标记「已回稳 / 条件已不满足」），避免「弹过但没记住是哪只」。
@@ -37,8 +40,10 @@ macOS 菜单栏图标。
     - 卖点明细：现价/成本/浮亏/R/止损/止盈/首次·最近
     - 买点明细：现价与分时位置/建议挂单价（依据）/止损/止盈/预审/回撤/轨道/首次·最近
   - 单条操作：复制代码、复制正文、标记已读
+  - 买点额外操作：「记录买入（按股数）…」「记录买入（按金额）…」——弹窗填数量与成交价
+    （预填建议挂单价），后台执行 `tea buy-record`；成功后刷新菜单并计数
   - 「历史记录（今日已读 N）」子菜单：按卖点/买点分节列出当天已读条目，明细字段与待读一致，
-    只读不可再「已读」；跨日随 feed 清理
+    只读不可再「已读」，也不提供记录买入；跨日随 feed 清理
   - 底部：全部已读、刷新、打开提醒数据、退出（正常退出不被 launchd 拉起）
   - 每 10 秒轮询 feed；菜单打开前强制刷新
 - 已读状态：`data/alert_feed_ack.json`（按 `date|code|condition`），跨日自动失效；
@@ -50,12 +55,17 @@ macOS 菜单栏图标。
   - SEED 报告与种子邮件：新增「今日盘中提醒（截至本报告生成）」
 - 安装：`tea menubar install`（编译到 `~/Applications/TEAAlerts.app` + LaunchAgent
   `com.tea.alertbar`，RunAtLoad / KeepAlive=SuccessfulExit:false）
+- LaunchAgent 参数：`--feed`、`--python`、`--workdir`、`--tea-home`、`--tea-config`；
+  App 用 `Process` 直接调 Python（不经 shell），复用与 CLI 相同的 `TEA_HOME` / 配置
+- 实盘补登：`tea buy-record CODE (--shares N | --amount A) [--price P] [--name NAME]
+  [--sl PCT] [--tp PCT] [--replace] [--no-sync]`；默认加权平均加仓，`--replace` 覆盖原记录；
+  成功后只清该代码**买点**提醒并移出观察池（`--no-sync` 可跳过）
 - CLI：`tea alert-feed`（查看/`--history`/`--json`/`--path`/`--ack CODE`/`--ack-all`/`--test`/`--test-buy`）
 - 菜单入口：配置与维护 → 菜单栏盘中提醒（安装/重装）
 
 **Out**
 
-- 菜单里直接下单/平仓/改止损（仍需 `tea buy` / `tea close` / `pos-add`）
+- 菜单里直接下单/平仓/改止损——「记录买入」只登记用户已在券商完成的成交，不触发任何委托
 - Windows / Linux 菜单栏
 - 推送服务、系统通知中心历史
 
@@ -76,6 +86,9 @@ data/alert_feed.json（schema=2，item.kind=sell/buy）
 macOS 菜单栏 App（每 10s / 打开菜单时读取）→ 红色计数 + 分节明细
     ↓
 用户点「标记已读」→ 写 data/alert_feed_ack.json；下次读取即过滤
+    ↓
+用户点「记录买入」（买点）→ tea buy-record → capital_state.json
+    ↓ 只清该代码买点 key + 移出观察池 → 刷新菜单
 ```
 
 **边界**
@@ -93,6 +106,11 @@ macOS 菜单栏 App（每 10s / 打开菜单时读取）→ 红色计数 + 分�
    下个交易日首轮扫描清理旧 feed 后历史一并消失。新一波重新触发会把条目移回待读。
 9. 报表快照是独立文件 `alert_history.json`（同一天反复扫描覆盖为最新快照），与菜单历史互不影响；
    超过 `alert.report_history_days` 的日期自动清理。没有扫描记录的日期不会凭空产生条目。
+10. 「记录买入」只登记已成交实盘：默认按**加权平均成本**加仓（`fee` 累加），`--replace` 覆盖原记录
+    并保留 id/建仓时间；缺少 `--price`/`--name` 才联网补现价，菜单会显式传入以离线执行。
+11. 记录成功后只对该代码写入买点 key 的已读并移出观察池，卖点提醒保留；该操作非幂等，
+    菜单以 `recording` 标志防双击，重复登记需用 `--replace` 修正。
+12. 自检标的 `000000` 在 Python 侧拒绝写入，避免测试提醒生成假持仓。
 
 ## 5. 关键配置键
 
@@ -114,11 +132,14 @@ macOS 菜单栏 App（每 10s / 打开菜单时读取）→ 红色计数 + 分�
 | `tea/portfolio/alert_feed.py` | feed 合并/已读/跨日清理/分节格式化/今日历史/按日快照/测试提醒（买卖） |
 | `tea/reporting/alerts.py` | 买卖点日/周汇总与报告格式化（日报、周报、SEED 共用） |
 | `tea/runtime/runner.py` · `watch_alert()` | 买卖扫描后一次写 feed；发信与通道就绪解耦 |
+| `tea/runtime/runner.py` · `record_buy()` | 菜单/CLI 共用：校验、折股、写持仓、只清买点并移出观察池 |
+| `tea/portfolio/portfolio.py` · `record_buy()` | 新开/加权加仓/覆盖三种补登语义 |
 | `tea/portfolio/watch_pool.py` · `scan_alerts()` | 买点候选与 `condition`（pullback/preflight） |
-| `tea/runtime/cli.py` | `alert-feed` / `menubar` 子命令 + 菜单入口 |
-| `tea/config/menubar_setup.py` | swiftc 编译、Info.plist、LaunchAgent 安装/卸载/状态 |
-| `packaging/menubar/TeaAlertBar.swift` | 菜单栏 App（AppKit，无第三方依赖） |
+| `tea/runtime/cli.py` | `alert-feed` / `buy-record` / `menubar` 子命令 + 菜单入口 |
+| `tea/config/menubar_setup.py` | swiftc 编译、Info.plist、LaunchAgent 安装/卸载/状态（含 Python 调用参数） |
+| `packaging/menubar/TeaAlertBar.swift` | 菜单栏 App（AppKit，无第三方依赖；买点含记录买入弹窗） |
 | `tea/tests/checks/alert_feed.py` | 买卖共存/各自失效/已读/跨日 selftest |
+| `tea/tests/checks/portfolio.py` · `check_buy_record` | 补登新开/折股/加权加仓/覆盖/只清买点/自检标的拒绝 |
 
 ## 7. 验收标准
 
@@ -137,7 +158,12 @@ macOS 菜单栏 App（每 10s / 打开菜单时读取）→ 红色计数 + 分�
 - [x] 全部通知通道关闭时 feed 仍更新，且不产生 `failed` / 不发信
 - [x] `tea menubar install` 编译 App 并加载 `com.tea.alertbar`；重复安装不报错
 - [x] `tea menubar uninstall` 移除 LaunchAgent，App 保留可手动删除
+- [x] 买点条目提供「记录买入（按股数）/（按金额）」，弹窗预填建议挂单价，成功后菜单立即刷新
+- [x] 按股数/按金额（折整手）均可记录；加仓按加权平均成本，`--replace` 保留建仓时间覆盖
+- [x] 记录后只清该代码买点提醒并移出观察池，卖点提醒保留；`000000` 自检标的拒绝写入
+- [x] LaunchAgent 带 `--python/--workdir/--tea-home/--tea-config`，App 走 `Process` 直调 Python（无 shell）
 - [x] selftest 覆盖买卖合并/已读/跨日、无通道仍落盘与 `watch-alert` 落盘
+- [x] selftest 覆盖补登新开/折股/加权加仓/覆盖/只清买点/自检标的拒绝（1305/1305）
 
 ## 8. 与 F16 / F18 关系
 
