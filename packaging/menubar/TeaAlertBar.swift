@@ -59,6 +59,7 @@ struct AlertItem {
     let orderBasis: String
     let stop: Double?
     let target: Double?
+    let stopDistancePct: Double?
     let stopBasis: String
     let targetBasis: String
     let verdict: String
@@ -88,8 +89,8 @@ struct AlertItem {
         } else if condition.isEmpty {
             self.kind = "sell"
         } else {
-            self.kind = (condition == "stop_loss" || condition == "take_profit")
-                ? "sell" : "buy"
+            self.kind = (condition == "stop_loss" || condition == "take_profit"
+                         || condition == "stop_near") ? "sell" : "buy"
         }
         self.condition = condition
         let label = asString(dict["condition_label"])
@@ -106,6 +107,7 @@ struct AlertItem {
         self.orderBasis = asString(dict["order_basis"])
         self.stop = asDouble(dict["stop"])
         self.target = asDouble(dict["target"])
+        self.stopDistancePct = asDouble(dict["stop_distance_pct"])
         self.stopBasis = asString(dict["stop_basis"])
         self.targetBasis = asString(dict["target_basis"])
         self.verdict = asString(dict["verdict"])
@@ -122,6 +124,8 @@ struct AlertItem {
         self.isTest = (dict["test"] as? Bool) ?? false
         self.body = asString(dict["body"])
     }
+
+    var isNearStop: Bool { condition == "stop_near" }
 }
 
 final class BuyAction: NSObject {
@@ -151,6 +155,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var teaHome = ""
     private var teaConfig = ""
     private var recording = false
+    // 预警带用琥珀黄，浅色/深色菜单栏都能辨认。
+    private let nearStopColor = NSColor(srgbRed: 0.95, green: 0.66, blue: 0.10, alpha: 1.0)
     private var items: [AlertItem] = []
     private var historyItems: [AlertItem] = []
     private var feedDate = ""
@@ -269,16 +275,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 string: "TEA",
                 attributes: [.foregroundColor: NSColor.labelColor])
         } else {
+            let urgent = items.contains { !$0.isNearStop }
             button.attributedTitle = NSAttributedString(
                 string: "TEA \(items.count)",
                 attributes: [
-                    .foregroundColor: NSColor.systemRed,
+                    .foregroundColor: urgent ? NSColor.systemRed : nearStopColor,
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
                 ])
         }
         var tip = "TEA 盘中提醒"
         if !feedDate.isEmpty { tip += " · \(feedDate)" }
         if !scanAt.isEmpty { tip += " · 扫描 \(scanAt)" }
+        let warnCount = items.filter { $0.isNearStop }.count
+        if warnCount > 0 { tip += " · 止损预警 \(warnCount)" }
         if !feedError.isEmpty { tip += "\n\(feedError)" }
         button.toolTip = tip
     }
@@ -311,8 +320,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if items.isEmpty {
             menu.addItem(disabled(feedError.isEmpty ? "今日暂无待读提醒" : ""))
         } else {
-            let sells = items.filter { $0.kind == "sell" }
+            let warns = items.filter { $0.isNearStop }
+            let sells = items.filter { $0.kind == "sell" && !$0.isNearStop }
             let buys = items.filter { $0.kind != "sell" }
+            if !warns.isEmpty {
+                menu.addItem(section("止损预警（\(warns.count)）", color: nearStopColor))
+                for item in warns {
+                    menu.addItem(makeAlertItem(item, warning: true))
+                }
+            }
             if !sells.isEmpty {
                 menu.addItem(disabled("卖点（\(sells.count)）"))
                 for item in sells {
@@ -363,14 +379,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    private func section(_ title: String, color: NSColor? = nil) -> NSMenuItem {
+        let item = disabled(title)
+        if let color = color {
+            item.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: color,
+                    .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                ])
+        }
+        return item
+    }
+
     private func buildHistoryMenu() -> NSMenu {
         let sub = NSMenu()
         if historyItems.isEmpty {
             sub.addItem(disabled("今日暂无已读记录"))
             return sub
         }
-        let sells = historyItems.filter { $0.kind == "sell" }
+        let warns = historyItems.filter { $0.isNearStop }
+        let sells = historyItems.filter { $0.kind == "sell" && !$0.isNearStop }
         let buys = historyItems.filter { $0.kind != "sell" }
+        if !warns.isEmpty {
+            sub.addItem(disabled("已读止损预警（\(warns.count)）"))
+            for item in warns {
+                sub.addItem(makeAlertItem(item, history: true))
+            }
+        }
         if !sells.isEmpty {
             sub.addItem(disabled("卖点（\(sells.count)）"))
             for item in sells {
@@ -386,11 +422,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return sub
     }
 
-    private func makeAlertItem(_ alert: AlertItem, history: Bool = false) -> NSMenuItem {
+    private func makeAlertItem(_ alert: AlertItem, history: Bool = false,
+                               warning: Bool = false) -> NSMenuItem {
         let suffix = (alert.isTest ? "（测试）" : "") + (history ? " · 已读" : "")
-        let root = NSMenuItem(
-            title: "\(alert.code) \(alert.name) · \(alert.conditionLabel)\(suffix)",
-            action: nil, keyEquivalent: "")
+        let title = "\(alert.code) \(alert.name) · \(alert.conditionLabel)\(suffix)"
+        let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        if warning {
+            root.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: nearStopColor,
+                    .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                ])
+        }
         let sub = NSMenu()
 
         if alert.kind == "sell" {
@@ -401,6 +445,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 + (alert.stopBasis.isEmpty ? "" : "（\(alert.stopBasis)）")
                 + "　止盈 \(priceText(alert.target))"
                 + (alert.targetBasis.isEmpty ? "" : "（\(alert.targetBasis)）")))
+            if alert.isNearStop, let dist = alert.stopDistancePct {
+                sub.addItem(disabled("距止损 \(String(format: "%+.2f%%", dist))（预警带）"))
+            }
         } else {
             let intraday = alert.intraday.map { String(format: "%.0f%%", $0 * 100) } ?? "—"
             sub.addItem(disabled("现价 \(priceText(alert.price))（分时 \(intraday)）"))

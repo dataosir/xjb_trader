@@ -8,8 +8,9 @@
 ## 1. 它解决什么
 
 邮件偶尔收不到、macOS 右上角弹窗容易忽略。菜单栏常驻一个 `TEA` 图标：
-有未读提醒时显示红色 `TEA N`（买卖合并计数），点开按「卖点 / 买点」分节查看，
-处理完点「标记已读」。
+有未读提醒时显示红色 `TEA N`（买卖合并计数），点开按「止损预警 / 卖点 / 买点」分节查看，
+处理完点「标记已读」。持仓现价距止损在 1% 以内但尚未破线时，先以**黄色**「止损预警」提前提示，
+避免真破线才发现。
 
 App 只读 `data/alert_feed.json`，不联网、不下单、不平仓；买点条目可在菜单里**登记已成交实盘**
 （`tea buy-record`），只写账本，不触发任何委托。
@@ -45,7 +46,7 @@ tea menubar uninstall
 > 不想自启可覆盖 App 路径后手动打开：`TEA_MENUBAR_APP=...`，或直接
 > `open ~/Applications/TEAAlerts.app`。
 >
-> 升级过 App 源码（例如新增「记录买入」）后必须重跑 `tea menubar install`：
+> 升级过 App 源码（例如新增「记录买入」/「止损预警」）后必须重跑 `tea menubar install`：
 > LaunchAgent 不会重读 plist，KeepAlive 也只会拉起旧二进制。`tea menubar status`
 > 会提示「源码比 App 新，需重装」与「快捷记录买入：已配置/需重装」。
 
@@ -102,12 +103,15 @@ tea alert-feed --ack 000000
 tea alert-feed --ack-all
 ```
 
-正常情况下菜单栏在 10 秒内出现红色 `TEA 1`（或 `TEA 2`）；菜单内卖点在上、买点在下。
+正常情况下菜单栏在 10 秒内出现红色 `TEA 1`（或 `TEA 2`）；菜单内止损预警在上、卖点居中、买点在下。
+`tea menubar status` 的待读计数会拆成「卖点 / 预警 / 买点」三段。
+止损预警只进菜单：不发邮件、不进 `alert_history.json`，也不占用卖点去重；价格离开预警带后条目立即隐藏。
 菜单里点「标记已读」会写 `alert_feed_ack.json`，下次读取即从 CLI/菜单/`menubar status`
 一起消失；同一天再次 `--test` / `--test-buy` 会重新出现（自检专用）。
 已读只隐藏当前这一波：条件回稳后再次满足会自动取消已读并重新计数；持续满足不会反复提醒。
 **止损例外**：标记已读后若下一轮扫描仍低于止损线，满 `alert.position_stop_realert_min`
 分钟（默认 30）会自动恢复未读并重新计数；止盈保持当天一次。该键设为 0 时止损也不自动恢复。
+黄色止损预警不参与冷却：已读后仍在带内保持隐藏，离开预警带即消失，真破线转红色止损。
 旧版 ack 文件没有 `key_times` 的条目不会自动恢复，避免升级后突然冒出历史已读。
 已读条目不会丢：菜单「历史记录（今日已读 N）」可按卖点/买点回看当天明细，只保留当天，
 下个交易日首轮 `watch-alert` 清理旧 feed 后一并消失；`tea alert-feed --history` 查看同一份数据。
@@ -124,6 +128,8 @@ tea alert-feed --ack-all
 - feed 写入与邮件/Bark 发送成功与否、通道是否配置**均无关**：邮件漏收或没配通道时，
   菜单栏仍能看到当天结果；只是不发信，并记录 `notify_skipped`。
 - `alert.feed_include_buy=false` 可只让卖点进菜单栏（买点仍会扫描与发信）。
+- 黄色止损预警由 `alert.position_near_stop_enabled`（默认开）与 `alert.position_near_stop_pct`
+  （默认 1）控制；只影响菜单展示，不改变 F16 的邮件触发、去重与报表快照。
 - 非盘中/非交易日 `watch-alert` 不扫描，菜单栏保留当天最后结果并显示最后扫描时间。
 - 观察池与持仓都空时会做一次 stale 更新，把残留的 `active=True` 条目标为回稳。
 - 持仓/观察池清空后，旧提醒保留到已读或跨日，不会自动消失。
@@ -147,6 +153,8 @@ tea alert-feed --ack-all
 | 记录后持仓/提醒没变 | 看弹窗结果与 `logs/tea-menubar.err.log`；确认菜单与 CLI 同一 `TEA_HOME`；`tea pos` 核对 |
 | 已读后 CLI 仍显示 | 确认 CLI 与 App 用同一 `TEA_HOME`；`tea menubar status` 与 `tea alert-feed` 应一致 |
 | 止损已读一会儿又变红 | 冷却机制生效：满 `alert.position_stop_realert_min`（默认 30 分钟）仍低于止损线即恢复；不需要可设 0 |
+| 接近止损但没有黄色预警 | 确认 `alert.position_near_stop_enabled=true` 且 `pct>0`；预警只在**未破线**时出现，已破线直接是红色卖点 |
+| 预警已读后一直不回来 | 仍在预警带内会保持隐藏；价格离开带后再次进入才会重新提醒，破线则按止损卖点处理 |
 | 想看刚标记已读的提醒 | 菜单「历史记录」或 `tea alert-feed --history`；只保留当天，跨日不可追回 |
 | 退出后没有自动回来 | 正常退出不会重启；重新登录或 `tea menubar install` |
 | 想彻底删除 | `tea menubar uninstall && rm -rf ~/Applications/TEAAlerts.app` |

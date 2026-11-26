@@ -994,6 +994,9 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
         for cand in pos_scan.get("candidates") or []:
             code = cand.get("code")
             pos_condition = cand.get("condition")
+            # 距止损预警带只进菜单栏 feed，不发邮件、不占用卖点去重。
+            if pos_condition == position_alert.CONDITION_NEAR_STOP:
+                continue
             if dedupe and not position_alert.should_alert(today, code, pos_condition, cfg):
                 out["skipped_positions"].append({"code": code, "condition": pos_condition})
                 log.info("tea.alert position cooldown %s condition=%s", code, pos_condition)

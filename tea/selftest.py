@@ -4261,6 +4261,61 @@ def check_position_alert(t: Suite, c: Config, mk: FakeMarket) -> None:
         t.eq("止盈提醒条件", (res3["sent_positions"][0] or {}).get("condition"),
              pos_alert_mod.CONDITION_TARGET)
 
+        # ---- 距止损预警带：进入止损线上方 1% 内只进菜单栏，不发邮件
+        portfolio.add_manual_position("600999", "测试银行", 1000, 20.0, c, sl_pct=5.0)
+        c.set("alert.position_near_stop_enabled", True)
+        c.set("alert.position_near_stop_pct", 1.0)
+        c.save()
+        mk.quotes[TARGET] = _quote(TARGET, TARGET_NAME, 10.50, 0.0, HOT_NAME,
+                                   high=10.60, low=10.40)
+        mk.quotes["600999"] = _quote("600999", "测试银行", 19.15, -4.25, "银行",
+                                     high=19.30, low=19.10)
+        scan_near = pos_alert_mod.scan_alerts(mk, c)
+        near = [x for x in scan_near.get("candidates") or [] if x.get("code") == "600999"]
+        t.eq("进入止损预警带", len(near), 1)
+        t.eq("预警条件", near[0].get("condition") if near else None,
+             pos_alert_mod.CONDITION_NEAR_STOP)
+        t.ok("预警带记录距止损百分比",
+             near and abs(float(near[0].get("stop_distance_pct") or 0) - 0.79) < 0.02)
+
+        mk.quotes["600999"] = _quote("600999", "测试银行", 19.25, -3.75, "银行",
+                                     high=19.35, low=19.20)
+        scan_out = pos_alert_mod.scan_alerts(mk, c)
+        t.eq("超出 1% 预警带不触发", len(
+            [x for x in scan_out.get("candidates") or [] if x.get("code") == "600999"]), 0)
+
+        mk.quotes["600999"] = _quote("600999", "测试银行", 18.99, -5.05, "银行",
+                                     high=19.10, low=18.90)
+        scan_cross = pos_alert_mod.scan_alerts(mk, c)
+        crossed = [x for x in scan_cross.get("candidates") or [] if x.get("code") == "600999"]
+        t.eq("跌破止损仍按止损触发", crossed[0].get("condition") if crossed else None,
+             pos_alert_mod.CONDITION_STOP)
+
+        mk.quotes["600999"] = _quote("600999", "测试银行", 19.15, -4.25, "银行",
+                                     high=19.30, low=19.10)
+        c.set("alert.position_near_stop_enabled", False)
+        c.save()
+        scan_off = pos_alert_mod.scan_alerts(mk, c)
+        t.eq("关闭预警带后不触发", len(
+            [x for x in scan_off.get("candidates") or [] if x.get("code") == "600999"]), 0)
+        c.set("alert.position_near_stop_enabled", True)
+        c.save()
+
+        sent_box.clear()
+        if os.path.exists(state_path):
+            os.remove(state_path)
+        res_near = runner_mod.watch_alert(cfg=c, market=mk, io=None, force=True)
+        t.eq("预警带不发邮件", len(res_near.get("sent_positions") or []), 0)
+        t.ok("预警带无邮件正文", not sent_box)
+        feed_near = alert_feed_mod.load_feed(c)
+        t.ok("预警带写入菜单栏 feed", any(
+            i.get("code") == "600999"
+            and i.get("condition") == pos_alert_mod.CONDITION_NEAR_STOP
+            for i in feed_near.get("items") or []))
+        t.ok("预警带不写卖点去重 state", not pos_alert_mod.is_alert_sent(
+            utils.today_str(), "600999", pos_alert_mod.CONDITION_NEAR_STOP, c))
+        portfolio.remove_position("600999", c)
+
         # ---- 没录止损/止盈：默认止损兜底；关闭兜底后跳过并记 missing
         portfolio.add_manual_position("600999", "测试银行", 1000, 20.0, c)
         mk.quotes["600999"] = _quote("600999", "测试银行", 19.30, -3.0, "银行",

@@ -781,6 +781,9 @@ DEFAULTS: Dict[str, Any] = {
         "position_stop_realert_min": 30,
         # 止盈默认不再复提醒，避免同一价位反复发信
         "position_target_realert_min": 0,
+        # 距止损预警带：现价进入止损线上方 N% 内只进菜单栏，不发邮件
+        "position_near_stop_enabled": True,
+        "position_near_stop_pct": 1.0,
         # 空列表 = 自动推断：各 notify.* 通道 enabled 且配置齐全即参与
         "channels": [],
         # 菜单栏 feed 是否包含观察池买点；只影响菜单栏，不影响扫描与发信

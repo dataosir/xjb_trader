@@ -226,7 +226,11 @@ def status(cfg: Config, io) -> int:
     feed = alert_feed.load_feed(cfg)
     items = alert_feed.visible_items(feed, cfg)
     history = alert_feed.acked_items(feed, cfg)
-    sells = sum(1 for i in items if i.get("kind") == alert_feed.KIND_SELL)
+    warns = sum(1 for i in items
+                if i.get("condition") == alert_feed.CONDITION_NEAR_STOP)
+    sells = sum(1 for i in items
+                if i.get("kind") == alert_feed.KIND_SELL
+                and i.get("condition") != alert_feed.CONDITION_NEAR_STOP)
     buys = sum(1 for i in items if i.get("kind") == alert_feed.KIND_BUY)
     io.say(f"  平台：{sys.platform}")
     io.say(f"  App：{'已安装' if binary_path().exists() else '未安装'}　{app}")
@@ -240,7 +244,7 @@ def status(cfg: Config, io) -> int:
     io.say(f"  快捷记录买入：{'已配置' if quick_ready else '需重装（tea menubar install）'}")
     io.say(f"  swiftc：{find_swiftc() or '缺失（xcode-select --install）'}")
     io.say(f"  LaunchAgent：{'已加载' if _agent_loaded() else '未加载'}　{plist}")
-    io.say(f"  待读提醒：{len(items)} 条（卖点 {sells} / 买点 {buys}）"
+    io.say(f"  待读提醒：{len(items)} 条（卖点 {sells} / 预警 {warns} / 买点 {buys}）"
            f"　最后扫描 {feed.get('scan_at') or '—'}")
     io.say(f"  今日已读：{len(history)} 条（菜单「历史记录」可回看）")
     io.say(f"  数据：{alert_feed.feed_path(cfg)}")

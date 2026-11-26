@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+### 提醒 · 菜单栏距止损 1% 预警带（2026-11-26：破线前先变黄）
+
+持仓现价还没跌破止损、但已经贴近时，菜单栏提前用黄色提示，避免真破线才发现：
+
+- **扫描**（`tea/portfolio/position_alert.py`）：同一根行情按「破止损 > 到止盈 > 进入预警带」判定，
+  未破线且现价 ≤ 止损×(1+`alert.position_near_stop_pct`%) 时给出 `condition=stop_near`，
+  并附带 `stop_distance_pct`；可用 `alert.position_near_stop_enabled` 或 `pct=0` 关闭。
+- **只进菜单**：`stop_near` 进入 `alert_feed.json`（kind=sell），但 runner 不发邮件、
+  不写卖点去重 state，`alert_history.json` 与日报/周报/SEED 报表一律排除。
+- **菜单栏**（`TeaAlertBar.swift`）：新增黄色「止损预警」分节与黄色标题，明细显示距止损百分比；
+  只剩预警时标题为黄色 `TEA N`。离开预警带后条目立即隐藏；已读预警不参与止损冷却。
+- **状态**（`menubar_setup.status`）：待读计数拆成「卖点 / 预警 / 买点」。
+- **自测**：1333/1333 通过；新增进入/离开预警带、配置关闭、不发邮件、不进报表/去重 state、
+  已读不冷却断言。
+
 ### 提醒 · 止损已读冷却（2026-11-26：避免真破位被自己静音）
 
 菜单栏「标记已读」对止损不再永久静音：

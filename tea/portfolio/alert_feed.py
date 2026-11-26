@@ -20,20 +20,23 @@ KIND_SELL = "sell"
 KIND_BUY = "buy"
 CONDITION_STOP = "stop_loss"
 CONDITION_TARGET = "take_profit"
+CONDITION_NEAR_STOP = "stop_near"
 CONDITION_PULLBACK = "pullback_ready"
 CONDITION_PREFLIGHT = "preflight_pass"
 
-_SELL_CONDITIONS = {CONDITION_STOP, CONDITION_TARGET}
+_SELL_CONDITIONS = {CONDITION_STOP, CONDITION_TARGET, CONDITION_NEAR_STOP}
 _KIND_RANK = {KIND_SELL: 0, KIND_BUY: 1}
 _LABELS = {
     CONDITION_STOP: "止损触发",
     CONDITION_TARGET: "止盈触发",
+    CONDITION_NEAR_STOP: "接近止损",
     CONDITION_PULLBACK: "回踩就绪",
     CONDITION_PREFLIGHT: "预审通过",
 }
 _COMMON_FIELDS = ("price", "stop", "target", "sl_pct", "tp_pct")
 _SELL_FIELDS = ("entry", "chg_pct", "shares", "pnl", "pnl_pct", "r_multiple",
-                "stop_basis", "target_basis", "opened_date", "hold_days", "stage")
+                "stop_distance_pct", "stop_basis", "target_basis",
+                "opened_date", "hold_days", "stage")
 _BUY_FIELDS = ("track", "intraday", "order_price", "order_basis",
                "verdict", "total_score", "pass_threshold", "pullback")
 
@@ -83,7 +86,10 @@ def _archive_day(cfg: Config, feed: dict) -> None:
 
 
 def _as_day_records(items, day: str) -> List[dict]:
-    return [dict(r, date=day) for r in items or [] if isinstance(r, dict)]
+    # 止损预警带只服务菜单栏，不计入日报/周报的买卖点统计（避免与真实触发重复）。
+    return [dict(r, date=day) for r in items or []
+            if isinstance(r, dict)
+            and r.get("condition") != CONDITION_NEAR_STOP]
 
 
 def day_records(day: Optional[str] = None,
@@ -200,7 +206,10 @@ def visible_items(feed: Optional[dict] = None,
     if not today:
         return items
     acked = _acked_keys(cfg, today)
-    return [r for r in items if str(r.get("key") or "") not in acked]
+    return [r for r in items
+            if str(r.get("key") or "") not in acked
+            and not (r.get("condition") == CONDITION_NEAR_STOP
+                     and r.get("active") is False)]
 
 
 def acked_items(feed: Optional[dict] = None,
@@ -530,10 +539,14 @@ def _score_text(value) -> str:
 def _format_sell(r: dict) -> str:
     label = r.get("condition_label") or r.get("condition")
     state = "" if r.get("active", True) else " · 已回稳"
+    dist = ""
+    value = r.get("stop_distance_pct")
+    if r.get("condition") == CONDITION_NEAR_STOP and value is not None:
+        dist = f"　距止损 {float(value):+.2f}%"
     return (f"  ● {r.get('code')} {r.get('name')} · {label}{state}"
             f"　现价 {utils.num(r.get('price'))}　成本 {utils.num(r.get('entry'))}"
             f"　浮动 {utils.money(r.get('pnl'))}（{utils.pct(r.get('pnl_pct'))}）"
-            f"　止损 {utils.num(r.get('stop'))} / 止盈 {utils.num(r.get('target'))}"
+            f"{dist}　止损 {utils.num(r.get('stop'))} / 止盈 {utils.num(r.get('target'))}"
             f"　最近 {r.get('last_seen')}")
 
 
@@ -563,18 +576,24 @@ def format_feed(feed: Optional[dict] = None,
                 cfg: Optional[Config] = None) -> str:
     feed = feed or load_feed(cfg)
     items = visible_items(feed, cfg)
+    warns = [r for r in items if r.get("condition") == CONDITION_NEAR_STOP]
     sells = [r for r in items
-             if (r.get("kind") or _kind_of(r.get("condition"))) == KIND_SELL]
+             if (r.get("kind") or _kind_of(r.get("condition"))) == KIND_SELL
+             and r.get("condition") != CONDITION_NEAR_STOP]
     buys = [r for r in items
             if (r.get("kind") or _kind_of(r.get("condition"))) == KIND_BUY]
     when = feed.get("scan_at") or feed.get("updated_at") or "—"
     lines = [f"盘中提醒 · {feed.get('date') or '—'} · 最后扫描 {when}"
-             f" · 共 {len(items)} 条（卖点 {len(sells)} / 买点 {len(buys)}）"]
+             f" · 共 {len(items)} 条（卖点 {len(sells)} / 预警 {len(warns)}"
+             f" / 买点 {len(buys)}）"]
     if feed.get("errors"):
         lines.append(f"  扫描错误 {len(feed['errors'])} 只（最后：{feed['errors'][-1].get('error')}）")
     if not items:
         lines.append("  今日暂无待读提醒。菜单栏：tea menubar install")
         return "\n".join(lines)
+    if warns:
+        lines.append("  ── 止损预警 ──")
+        lines.extend(_format_sell(r) for r in warns)
     if sells:
         lines.append("  ── 卖点 ──")
         lines.extend(_format_sell(r) for r in sells)
@@ -589,16 +608,22 @@ def format_history(feed: Optional[dict] = None,
                    cfg: Optional[Config] = None) -> str:
     feed = feed or load_feed(cfg)
     items = acked_items(feed, cfg)
+    warns = [r for r in items if r.get("condition") == CONDITION_NEAR_STOP]
     sells = [r for r in items
-             if (r.get("kind") or _kind_of(r.get("condition"))) == KIND_SELL]
+             if (r.get("kind") or _kind_of(r.get("condition"))) == KIND_SELL
+             and r.get("condition") != CONDITION_NEAR_STOP]
     buys = [r for r in items
             if (r.get("kind") or _kind_of(r.get("condition"))) == KIND_BUY]
     when = feed.get("scan_at") or feed.get("updated_at") or "—"
     lines = [f"盘中提醒历史 · {feed.get('date') or '—'} · 最后扫描 {when}"
-             f" · 已读 {len(items)} 条（卖点 {len(sells)} / 买点 {len(buys)}）"]
+             f" · 已读 {len(items)} 条（卖点 {len(sells)} / 预警 {len(warns)}"
+             f" / 买点 {len(buys)}）"]
     if not items:
         lines.append("  今日暂无已读提醒。")
         return "\n".join(lines)
+    if warns:
+        lines.append("  ── 已读止损预警 ──")
+        lines.extend(_format_sell(r) for r in warns)
     if sells:
         lines.append("  ── 已读卖点 ──")
         lines.extend(_format_sell(r) for r in sells)

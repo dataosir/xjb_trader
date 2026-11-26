@@ -254,6 +254,56 @@ def check_alert_feed(t: Suite, cfg: Config) -> None:
               buy_candidates=[], buy_scan=_buy_scan(t62))
     t.eq("条件回稳不自动恢复", len(af.visible_items(cfg=cfg)), 0)
 
+    # ---- 距止损预警带：kind sell、离开带即隐藏、已读不冷却、不进报表
+    for path in (af.feed_path(cfg), af.ack_path(cfg)):
+        if os.path.exists(path):
+            os.remove(path)
+    near0 = t62 + _dt.timedelta(minutes=2)
+    near_cand = dict(_cand(code="600500", name="测试预警", price=9.65),
+                     condition=af.CONDITION_NEAR_STOP,
+                     condition_label="接近止损",
+                     stop_distance_pct=0.52)
+    af.update(cfg, [_cand(code="600200"), near_cand],
+              scan=_scan(near0), now=near0,
+              buy_candidates=[], buy_scan=_buy_scan(near0))
+    near_vis = [r for r in af.visible_items(cfg=cfg)
+                if r.get("condition") == af.CONDITION_NEAR_STOP]
+    t.eq("预警带 kind 为卖点",
+         near_vis[0].get("kind") if near_vis else None, af.KIND_SELL)
+    t.eq("预警带标签",
+         near_vis[0].get("condition_label") if near_vis else None, "接近止损")
+    t.ok("预警带进入可见列表", len(near_vis) == 1)
+    t.ok("预警带不计入报表记录", len(af.day_records(
+        af.load_feed(cfg).get("date"), cfg)) == 1)
+
+    near1 = near0 + _dt.timedelta(minutes=1)
+    af.update(cfg, [_cand(code="600200")], scan=_scan(near1), now=near1,
+              buy_candidates=[], buy_scan=_buy_scan(near1))
+    t.eq("离开预警带后不再显示", len([
+        r for r in af.visible_items(cfg=cfg)
+        if r.get("condition") == af.CONDITION_NEAR_STOP]), 0)
+
+    near2 = near1 + _dt.timedelta(minutes=1)
+    af.update(cfg, [_cand(code="600200"), near_cand],
+              scan=_scan(near2), now=near2,
+              buy_candidates=[], buy_scan=_buy_scan(near2))
+    keys_near = [r["key"] for r in af.load_feed(cfg).get("items") or []
+                 if r.get("condition") == af.CONDITION_NEAR_STOP]
+    af.ack(cfg, keys=keys_near, now=near2)
+    t.eq("预警带已读后隐藏", len([
+        r for r in af.visible_items(cfg=cfg)
+        if r.get("condition") == af.CONDITION_NEAR_STOP]), 0)
+
+    near31 = near2 + _dt.timedelta(minutes=31)
+    af.update(cfg, [_cand(code="600200"), near_cand],
+              scan=_scan(near31), now=near31,
+              buy_candidates=[], buy_scan=_buy_scan(near31))
+    t.eq("预警带已读不参与止损冷却", len([
+        r for r in af.visible_items(cfg=cfg)
+        if r.get("condition") == af.CONDITION_NEAR_STOP]), 0)
+    t.ok("预警带不写入报表快照", len(af.day_records(
+        af.load_feed(cfg).get("date"), cfg)) == 1)
+
     # ---- 安装自检：买/卖测试条目可共存
     test_buy = af.update_test(cfg, now=now3, kind=af.KIND_BUY)
     t.ok("测试买点可写入", any(i.get("test") and i.get("kind") == af.KIND_BUY

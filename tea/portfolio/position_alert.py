@@ -15,9 +15,11 @@ from tea.portfolio import portfolio
 
 CONDITION_STOP = "stop_loss"
 CONDITION_TARGET = "take_profit"
+CONDITION_NEAR_STOP = "stop_near"
 CONDITION_LABELS = {
     CONDITION_STOP: "止损触发",
     CONDITION_TARGET: "止盈触发",
+    CONDITION_NEAR_STOP: "接近止损",
 }
 #: 持续触发时的复提醒间隔（分钟）。0 = 当天只提醒一次（仅按日去重）。
 REALERT_KEYS = {
@@ -160,6 +162,12 @@ def format_alert_body(cand: dict) -> str:
     ]
     if cand.get("opened_date"):
         lines.append(f"建仓：{cand.get('opened_date')}　持有 {cand.get('hold_days')} 天")
+    if cand.get("condition") == CONDITION_NEAR_STOP:
+        lines += [
+            "",
+            "现价仍在止损线上方，尚未触发止损；请关注，引擎不自动卖出。",
+        ]
+        return "\n".join(lines)
     lines += [
         "",
         f"请手动执行 tea close {cand.get('code')} 复核；引擎不自动卖出。",
@@ -168,10 +176,15 @@ def format_alert_body(cand: dict) -> str:
 
 
 def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -> dict:
-    """扫描当前持仓，返回触发了止损/止盈的待提醒列表（不发信）。"""
+    """扫描当前持仓，返回触发了止损/止盈/止损预警的候选列表（不发信）。"""
     cfg = cfg or load_config()
     mk = market or Market(cfg)
     poss = portfolio.positions(cfg)
+    near_enabled = bool(cfg.get("alert.position_near_stop_enabled", True))
+    try:
+        near_pct = max(0.0, float(cfg.get("alert.position_near_stop_pct", 1.0) or 0))
+    except (TypeError, ValueError):
+        near_pct = 0.0
     out: Dict[str, object] = {
         "scanned": len(poss),
         "candidates": [],
@@ -204,6 +217,10 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
             condition = CONDITION_STOP
         elif target is not None and price >= float(target):
             condition = CONDITION_TARGET
+        elif (near_enabled and near_pct > 0 and stop is not None
+              and price <= float(stop) * (1.0 + near_pct / 100.0)):
+            # 距止损预警带：只进菜单栏，不发邮件（runner 侧过滤）。
+            condition = CONDITION_NEAR_STOP
         else:
             continue
 
@@ -213,6 +230,7 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
         pnl_pct = (price / entry - 1.0) * 100.0 if entry else None
         sl_pct = lv.get("sl_pct")
         r_mult = (pnl_pct / float(sl_pct)) if (pnl_pct is not None and sl_pct) else None
+        stop_distance_pct = ((price / float(stop) - 1.0) * 100.0) if stop else None
         rec = {
             "code": code,
             "name": name,
@@ -227,6 +245,8 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
             "r_multiple": round(r_mult, 2) if r_mult is not None else None,
             "stop": stop,
             "target": target,
+            "stop_distance_pct": (round(stop_distance_pct, 2)
+                                  if stop_distance_pct is not None else None),
             "stop_basis": lv.get("stop_basis"),
             "target_basis": lv.get("target_basis"),
             "sl_pct": sl_pct,
