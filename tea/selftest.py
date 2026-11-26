@@ -3272,11 +3272,12 @@ def check_menu(t: Suite, cfg: Config) -> None:
         all_argv += [av[0] for _, _, av in sub]
     expect = {"weather", "status", "seed-show", "winrate-scan", "plan-check", "__plan__",
               "run", "pos", "__close__", "watch", "review", "accum", "trace",
-              "followthrough", "trades", "stats", "weekly", "weekly-email", "retrospective",
+              "followthrough", "trades", "stats", "outcomes", "weekly",
+              "weekly-email", "retrospective",
               "__pos_add__", "__pos_rm__",
               "__confirm__", "__eval__", "config", "setup", "setup-email", "setup-notify",
               "selftest", "launchd", "plan-clear", "menubar"}
-    t.eq("31 项功能一个不少", sorted(set(all_argv)), sorted(expect))
+    t.eq("32 项功能一个不少", sorted(set(all_argv)), sorted(expect))
 
     # 时段→建议：每个时段都得有东西可做，且不超过四条（否则就又回到平铺）。
     real_now = utils.now
@@ -4324,6 +4325,39 @@ def check_position_alert(t: Suite, c: Config, mk: FakeMarket) -> None:
         fb = [x for x in scan_fb.get("candidates") or [] if x.get("code") == "600999"]
         t.eq("缺止损按默认值兜底", len(fb), 1)
         t.ok("正文标注默认止损", "默认止损" in (fb[0].get("body") or ""))
+        t.ok("兜底止损打标", bool(fb and fb[0].get("stop_fallback")))
+        t.ok("缺级数据告警记录", any(
+            x.get("code") == "600999" and x.get("fallback_stop")
+            for x in scan_fb.get("data_warnings") or []))
+        st_warn = pos_alert_mod.load_state(c)
+        st_warn.pop("data_warning_date", None)
+        st_warn.pop("data_warning_at", None)
+        st_warn.pop("data_warning", None)
+        pos_alert_mod.save_state(st_warn, c)
+        t.ok("缺级警告当天未标记", not pos_alert_mod.data_warning_sent(
+            utils.today_str(), c))
+        pos_alert_mod.mark_data_warning_sent(
+            utils.today_str(), c, meta={"items": scan_fb["data_warnings"]})
+        t.ok("缺级警告当天只标记一次", pos_alert_mod.data_warning_sent(
+            utils.today_str(), c))
+
+        # 兜底止损只保留每天一次：即使超过 30 分钟复提醒间隔，也不再发
+        pos_alert_mod.mark_alert_sent(
+            utils.today_str(), "600999", pos_alert_mod.CONDITION_STOP, c,
+            meta={"stop_fallback": True})
+        st_fb = pos_alert_mod.load_state(c)
+        for rec in st_fb.get("sent", []):
+            if (rec.get("code") == "600999"
+                    and rec.get("condition") == pos_alert_mod.CONDITION_STOP):
+                rec["sent_at"] = (utils.now() - _dt.timedelta(minutes=31)).strftime(
+                    "%Y-%m-%d %H:%M:%S")
+        pos_alert_mod.save_state(st_fb, c)
+        t.ok("兜底止损超过 30 分钟也不再发", not pos_alert_mod.should_alert(
+            utils.today_str(), "600999", pos_alert_mod.CONDITION_STOP, c,
+            fallback=True))
+        t.ok("显式止损超过 30 分钟仍可复提醒", pos_alert_mod.should_alert(
+            utils.today_str(), "600999", pos_alert_mod.CONDITION_STOP, c,
+            fallback=False))
 
         c.set("alert.position_fallback_stop", False)
         c.save()
@@ -5091,6 +5125,9 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         check_alert_feed(t, c)
         from tea.tests.checks.portfolio import check_buy_record
         check_buy_record(t, c)
+        from tea.tests.checks.outcomes import check_calibration, check_signal_outcomes
+        check_signal_outcomes(t, c)
+        check_calibration(t, c)
         check_pricetrack(t, c, mk)
         check_watch_alert(t, c)
         check_position_alert(t, c, mk)

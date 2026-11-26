@@ -27,14 +27,15 @@
 | `winrate-scan` | `Screener.winrate_scan`（菜单 `4`） | **只落盘 `mode=winrate` 影子样本，不写计划、不入观察池**；**launchd** 工作日 **14:35** `winrate-scan --scheduled`（日去重，见 ops/10） |
 | `plan-check` | `plan` 复核 | 变动则整单作废 |
 | `run` / `eval` | gates → phases Phase1–4；`eval` 不落仓 | `run` 可登记灰度仓 |
-| `review` | followthrough 回填 + watch 复核 + 缺口/影子看板 | 写 seed_records / 报告 |
+| `review` | followthrough 回填 + **signal_outcomes 回填/校准看板** + watch 复核 + 缺口/影子看板 | 写 seed_records / signal_outcomes / 报告 |
 | `watch-alert` | `watch_pool.scan_alerts`（买点）+ `position_alert.scan_alerts`（持仓卖点）→ `alert_feed.update` → `notify.send_alert`（email/macos/bark）；launchd 每分钟 | 写 `alert_feed.json` / `alert_history.json` 按日快照 / 提醒去重 state；**不发计划、不下单、不平仓** |
 | `weekly-email` | `weekly.send_email_report` → `notify.send_email`；launchd 周五 17:00；精简摘要含本周买卖点提醒与质量确认分档 | 写 `WEEKLY_*.md` + `weekly_email_state.json`；**不发计划、不下单** |
 | `ops-summary` | `ops_summary.sync_launchd_stderr` + `send_daily_summary`；`scheduled_review` 后自动；含「今日盘中提醒」「今日质量确认」与本周分档表现 | 写 `ops_summary_state.json` + `launchd_stderr_state.json`；stderr→`error.log`；**不发计划、不下单** |
 | `launchd list` / `render-plist` / `doctor` | `tea/config/schedules.py` + `launchd_doctor.py` | 按 `scheduler.*` 生成 plist；`doctor` 对比已安装 plist 与当前 `TEA_HOME`/Python（含 stderr 同步） |
 | `followthrough` | 跟涨胜率 + 样本缺口 + 影子桶 + 影子指标实验（n/30 + 前后半段）+ V1/V2 影子分对照 + 质量确认摘要；`--backfill-sector-chg [--dry-run]` 按同日 `scan_details` 补历史 `sector_chg` | 只读（`--update` 可写回填；`--backfill-sector-chg` 写前自动备份，已有值不覆盖） |
-| `weekly` | `weekly.write_report` / `render_md`；含本周买卖点提醒与质量确认分档（T+1≥3%、T+3/T+5、均涨 + 受影响股票） | 写 `WEEKLY_*.md`；**只读展示，不改闸** |
-| `retrospective [start] [end] [--write]` | `reporting.retrospective.generate/save`；菜单复盘工具 `8` | 默认上周；`--write` → `reports/retrospective_*.md`；**只读 scan_details，不改闸** |
+| `outcomes [--update] [--force] [--limit N] [--days N] [--json] [--calibration]` | `signal_outcomes.update/summary` + `calibration.format_console/build`；菜单复盘工具 `6` | `--update` 写 `signal_outcomes.json`；其余只读；**不改门槛、不下单** |
+| `weekly` | `weekly.write_report` / `render_md`；含本周买卖点提醒、质量确认分档（T+1≥3%、T+3/T+5、均涨 + 受影响股票）与**校准/反事实** | 写 `WEEKLY_*.md`；**只读展示，不改闸** |
+| `retrospective [start] [end] [--write]` | `reporting.retrospective.generate/save`；菜单复盘工具 `9` | 默认上周；`--write` → `reports/retrospective_*.md`；**只读 scan_details，不改闸** |
 | （进菜单） | `maybe_auto_backfill(menu)` | 盘后/隔夜窗每天最多 1 次轻量回填（**默认后台**） |
 | `selftest` | `tea/selftest.py` | 临时 `$TEA_HOME` 沙箱，不碰真实数据 |
 
@@ -106,13 +107,14 @@
 
 **卖点（当前持仓）**
 
-- `position_alert.exit_levels(pos, cfg)` → `{stop, stop_basis, target, target_basis}`  
+- `position_alert.exit_levels(pos, cfg)` → `{stop, stop_basis, target, target_basis, stop_fallback, missing_stop, missing_target}`  
   - 优先读持仓 `stop` / `target`；缺失按 `sl_pct` / `tp_pct` 由成本反推（tick 取整）  
-  - 止损仍缺失且 `alert.position_fallback_stop=true` → `position.fallback_sl_pct`（默认 3%）兜底，正文标注「默认止损」  
-- `position_alert.scan_alerts(market, cfg)` → `{scanned, candidates, errors, missing_levels, at}`；候选项含 `condition`（`stop_loss` / `take_profit`）与 `body`  
+  - 止损仍缺失且 `alert.position_fallback_stop=true` → `position.fallback_sl_pct`（默认 3%）兜底，正文标注「默认止损」，并置 `stop_fallback=true`  
+- `position_alert.scan_alerts(market, cfg)` → `{scanned, candidates, errors, missing_levels, data_warnings, at}`；候选项含 `condition`（`stop_loss` / `take_profit`）与 `body`  
   - 同一根行情同时越线按**止损优先**（与 `followthrough._simulate_exit` 保守口径一致）  
   - 只读 `capital_state.json`；不写仓、不下单  
-- `position_alert.state_path/load_state/is_alert_sent/mark_alert_sent` — `position_alert_state.json` 按 `date|code|condition` 去重（止损/止盈独立）  
+- `position_alert.state_path/load_state/is_alert_sent/mark_alert_sent` — `position_alert_state.json` 按 `date|code|condition` 去重（止损/止盈独立）；`data_warning_sent/mark_data_warning_sent` 控制缺级持仓每日一次警告  
+  - `should_alert(..., fallback=True)` 对兜底止损只允许每天一次，不参与 30 分钟复提醒
 - `position_alert.format_alert_body(cand)` — 成本/现价/浮盈亏/R/止损止盈及来源/建仓日/持有天数；提示「请手动 `tea close`，不自动卖出」  
 
 **编排与通道**

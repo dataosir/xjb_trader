@@ -22,7 +22,7 @@
 
 | 文件 | 职责 | 关联 |
 |---|---|---|
-| [`prd/README.md`](prd/README.md) | PRD 层内导读与 F01–F19 表 | — |
+| [`prd/README.md`](prd/README.md) | PRD 层内导读与 F01–F20 表 | — |
 | [`prd/00-product-overview.md`](prd/00-product-overview.md) | 定位 / 非目标 / 用户场景 | — |
 | [`prd/01-domain-model.md`](prd/01-domain-model.md) | 道法术、计划、种子、可买/观察 | — |
 | [`prd/02-daily-workflow.md`](prd/02-daily-workflow.md) | 日/周时间线与命令映射 | — |
@@ -45,6 +45,7 @@
 | [`prd/03-features/F17-weekly-email-summary.md`](prd/03-features/F17-weekly-email-summary.md) | 每周选股周报邮件 | F17 |
 | [`prd/03-features/F18-push-notify.md`](prd/03-features/F18-push-notify.md) | 观察池即时 Push（macOS / Bark） | F18 |
 | [`prd/03-features/F19-menubar-alerts.md`](prd/03-features/F19-menubar-alerts.md) | 菜单栏盘中提醒（买点+卖点：常驻计数 + 分节明细 + 已读 + 当天历史） | F19 |
+| [`prd/03-features/F20-signal-outcomes-calibration.md`](prd/03-features/F20-signal-outcomes-calibration.md) | 信号结果账本（提醒/淘汰/扫描 T+1/3/5）+ 校准/反事实看板 | F20 |
 | [`prd/04-nfr-constraints.md`](prd/04-nfr-constraints.md) | 非功能硬约束 | NFR |
 | [`prd/05-roadmap-backlog.md`](prd/05-roadmap-backlog.md) | 现行迭代 backlog | backlog |
 

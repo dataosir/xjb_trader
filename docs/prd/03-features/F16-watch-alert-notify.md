@@ -22,6 +22,7 @@
 - 按观察提醒买入后，持仓现价跌破止损 → 邮件「止损触发」，正文含成本/现价/浮亏/止损价，提示手动 `tea close`。  
 - 持仓触及止盈 → 邮件「止盈触发」；止损与止盈按不同条件分别去重（同日各最多一封）。止损还支持持续触发复提醒（`alert.position_stop_realert_min`，默认 30 分钟；0 = 当天只发一次）。  
 - 手动录入的持仓没写止损/止盈时，止损按 `position.fallback_sl_pct`（默认 3%）兜底，并在正文标注「默认止损」；关闭兜底则跳过并记入 `missing_levels`。  
+- 持仓缺实际止损/止盈时，`pos` 与盘中扫描每天提示一次补录；兜底止损每天最多提醒一次，不参与 30 分钟复提醒。  
 
 ## 3. 功能范围
 
@@ -40,7 +41,8 @@
   - 同一根行情同时越线按**止损优先**，与 `followthrough._simulate_exit` 保守口径一致  
 - 邮件通知：SMTP（标准库 `smtplib`），收件人/发件人/SMTP 均在配置；**单轮买点+卖点合并为一封摘要**（单条时主题直说标的与条件，多条时含条数与小节）
 - 邮箱引导：`tea setup-email`（163 授权码步骤说明 + 测试邮件）；`tea setup-email --test` 仅测连通  
-- 去重状态：`data/watch_alert_state.json`（买点）与 `data/position_alert_state.json`（卖点），均按 `(date, code, condition)` 记录已发；卖点记录带 `sent_at`，止损超过复提醒间隔（`alert.position_stop_realert_min`）会再次发送并刷新时间  
+- 去重状态：`data/watch_alert_state.json`（买点）与 `data/position_alert_state.json`（卖点），均按 `(date, code, condition)` 记录已发；卖点记录带 `sent_at`，**显式**止损超过复提醒间隔（`alert.position_stop_realert_min`）会再次发送并刷新时间；兜底止损（`stop_fallback=true`）每天最多一次  
+- 持仓数据健康：缺实际止损/止盈时，`pos` 标记 `⚠缺止损/止盈`；`watch-alert` 每天首次发现输出一次可见警告并记录 `position_alert_state.data_warning_date`，不重复刷屏  
 - 时段守卫：非交易日 / 非盘中（`timing.session_*`）→ 退出 0，不发信、不打行情（或仅打日志一行 skip）  
 - 结构化日志：`logs/tea.log` 记 `tea.alert` 扫描摘要  
 
@@ -83,7 +85,7 @@ notify.send_alert → 逐条更新 state → 写 tea.log
 4. **发信失败**：记录 ERROR，不更新对应 state（下一分钟可重试）；连续失败不崩溃。  
 5. **低吸前夕轨 / 近失观察轨**：默认参与扫描（与 F10 一致）；`alert.include_eve=false` 排除 `前夕观察轨`，`alert.include_near_miss=false` 排除 `近失观察轨`。近失轨资格复检不走「观察轨须软否决或 PASS」的口径，避免入池即被剔除。  
 6. **与 F10 盘后 review 关系**：`review` 仍做收盘复核；本功能只管**盘中**提醒，不替代 `review`。  
-7. **持仓数据质量**：卖点只看 `capital_state.json` 里登记过的持仓；券商实盘已买卖但未 `pos-add` / `close` 的，系统看不到。没录止损时可用默认 3% 兜底，但正文会标注「默认止损」，不假装是原计划止损。  
+7. **持仓数据质量**：卖点只看 `capital_state.json` 里登记过的持仓；券商实盘已买卖但未 `pos-add` / `close` 的，系统看不到。没录止损时可用默认 3% 兜底，但正文会标注「默认止损」，不假装是原计划止损；兜底止损每天最多一次，不参与 30 分钟冷却。  
 8. **同条件同日一封**：止损、止盈是两个独立条件；同日先触止损再触止盈会各发一封，不互相抑制。
 9. **合并摘要**：同一轮的多条买点/卖点合成一封；合并发信失败时整批记入 `failed` / `failed_positions`，不写任何 state，避免「邮件没收到但当天不再重试」。
 
@@ -143,6 +145,8 @@ notify.send_alert → 逐条更新 state → 写 tea.log
 - [x] selftest：同日同条件去重；止损与止盈互不抑制
 - [x] selftest：止损超过 `alert.position_stop_realert_min` 后再次提醒并刷新 `sent_at`，随后重新进入冷却  
 - [x] selftest：持仓缺止损/止盈时默认止损兜底；关闭兜底后跳过并记 `missing_levels`  
+- [x] selftest：兜底止损已读后不自动恢复，超过 30 分钟也不复提醒；显式止损仍按冷却复提醒  
+- [x] selftest：缺级持仓每日警告只记一次，`pos` 能标出缺止损/止盈  
 - [x] selftest：卖点发信失败不写 state；提醒后持仓仍在（不自动卖出）  
 - [x] selftest：两只同时触线只发 1 封摘要，正文含两只代码、含买点/卖点小节，主题含「N 条」  
 - [x] 发信失败写 ERROR，state 不 advance  

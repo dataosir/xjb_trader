@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from tea.analysis import followthrough, shadow_lab, stats
+from tea.analysis import calibration, followthrough, shadow_lab, stats
 from tea.config.config_store import Config, load_config
 from tea.core import notify, utils
 from tea.portfolio import accumulator, trades as trades_mod, watch_pool
@@ -50,6 +50,7 @@ def collect(days: int = 7, cfg: Optional[Config] = None) -> Dict[str, Any]:
         "horizon_rates": followthrough.horizon_winrates(cfg),
         "watch_items": watch_pool.items(cfg),
         "alerts": alert_report.weekly(since, alerts_until, cfg),
+        "calibration": calibration.build(cfg),
         "empty_days": (rd.get("verdicts") or {}).get("EMPTY", 0)
                       + (rd.get("verdicts") or {}).get("NO_SCAN", 0),
     }
@@ -362,6 +363,10 @@ def render_md(wk: Optional[dict] = None, cfg: Optional[Config] = None) -> str:
                       f"（门槛 ≥{shadow.get('target', 0.6):.0%}，n≥{shadow.get('min_samples', 15)}）"]
         lines += ["", "### 影子指标实验（只记录，不进闸）", ""]
         lines += shadow_lab.shadow_lab_markdown(cfg)
+    lines.append("")
+
+    # ---- 校准与反事实（只读）
+    lines.append(calibration.markdown(wk.get("calibration"), cfg))
     lines.append("")
 
     # ---- 质量确认（只读）

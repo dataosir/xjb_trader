@@ -64,14 +64,34 @@ def realert_minutes(condition: str, cfg: Optional[Config] = None) -> float:
         return 0.0
 
 
+def data_warning_sent(date: str, cfg: Optional[Config] = None) -> bool:
+    return str(load_state(cfg).get("data_warning_date") or "") == str(date)
+
+
+def mark_data_warning_sent(date: str, cfg: Optional[Config] = None,
+                           meta: Optional[dict] = None) -> None:
+    state = load_state(cfg)
+    state["data_warning_date"] = str(date)
+    state["data_warning_at"] = utils.now().strftime("%Y-%m-%d %H:%M:%S")
+    if meta:
+        state["data_warning"] = meta
+    save_state(state, cfg)
+
+
 def should_alert(date: str, code: str, condition: str, cfg: Optional[Config] = None,
-                 now: Optional[_dt.datetime] = None) -> bool:
-    """是否该发提醒：未发过 → 发；间隔 <=0 → 当天不再发；否则按 sent_at 冷却判断。"""
+                 now: Optional[_dt.datetime] = None, fallback: bool = False) -> bool:
+    """是否该发提醒：未发过 → 发；间隔 <=0 → 当天不再发；否则按 sent_at 冷却判断。
+
+    ``fallback=True`` 表示止损来自「未录止损」的兜底值：只保留每天一次，
+    不参与 30 分钟复提醒，避免旧持仓因同一个兜底线整天刷屏。
+    """
     cfg = cfg or load_config()
     key = _alert_dedupe_key(date, code, condition)
     rec = next((s for s in load_state(cfg).get("sent", []) if s.get("key") == key), None)
     if rec is None:
         return True
+    if fallback:
+        return False
     minutes = realert_minutes(condition, cfg)
     if minutes <= 0:
         return False
@@ -126,10 +146,12 @@ def exit_levels(pos: dict, cfg: Optional[Config] = None) -> Dict[str, object]:
         target = utils.round_price_up(entry * (1.0 + float(tp_pct) / 100.0), code)
         target_basis = f"成本×{float(tp_pct):g}%"
 
+    stop_fallback = False
     if stop is None and entry > 0 and cfg.get("alert.position_fallback_stop", True):
         fallback = float(cfg.get("position.fallback_sl_pct", 3.0))
         stop = utils.round_price_down(entry * (1.0 - fallback / 100.0), code)
         stop_basis = f"默认止损{fallback:g}%（未录止损）"
+        stop_fallback = True
 
     return {
         "entry": entry,
@@ -138,7 +160,10 @@ def exit_levels(pos: dict, cfg: Optional[Config] = None) -> Dict[str, object]:
         "sl_pct": float(sl_pct) if sl_pct is not None else None,
         "tp_pct": float(tp_pct) if tp_pct is not None else None,
         "stop_basis": stop_basis if stop is not None else None,
-        "target_basis": target_basis if target is not None else None,
+        "target_basis": target_basis if target_basis is not None else None,
+        "stop_fallback": stop_fallback,
+        "missing_stop": pos.get("stop") is None and sl_pct is None,
+        "missing_target": pos.get("target") is None and tp_pct is None,
     }
 
 
@@ -162,6 +187,12 @@ def format_alert_body(cand: dict) -> str:
     ]
     if cand.get("opened_date"):
         lines.append(f"建仓：{cand.get('opened_date')}　持有 {cand.get('hold_days')} 天")
+    if cand.get("stop_fallback"):
+        lines += [
+            "",
+            "注意：该持仓尚未录入实际止损，当前按兜底百分比估算；"
+            "本类提醒每天最多一次，请尽快补录止损/止盈。",
+        ]
     if cand.get("condition") == CONDITION_NEAR_STOP:
         lines += [
             "",
@@ -190,6 +221,7 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
         "candidates": [],
         "errors": [],
         "missing_levels": [],
+        "data_warnings": [],
         "at": utils.now().strftime("%Y-%m-%d %H:%M"),
     }
 
@@ -198,6 +230,13 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
         name = pos.get("name")
         lv = exit_levels(pos, cfg)
         stop, target = lv.get("stop"), lv.get("target")
+        if lv.get("missing_stop") or lv.get("missing_target"):
+            out["data_warnings"].append({
+                "code": code, "name": name,
+                "missing_stop": bool(lv.get("missing_stop")),
+                "missing_target": bool(lv.get("missing_target")),
+                "fallback_stop": bool(lv.get("stop_fallback")),
+            })
         if stop is None and target is None:
             out["missing_levels"].append({"code": code, "name": name})
             continue
@@ -249,6 +288,7 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
                                   if stop_distance_pct is not None else None),
             "stop_basis": lv.get("stop_basis"),
             "target_basis": lv.get("target_basis"),
+            "stop_fallback": bool(lv.get("stop_fallback")),
             "sl_pct": sl_pct,
             "tp_pct": lv.get("tp_pct"),
             "opened_date": pos.get("opened_date"),

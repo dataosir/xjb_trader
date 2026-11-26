@@ -254,6 +254,23 @@ def check_alert_feed(t: Suite, cfg: Config) -> None:
               buy_candidates=[], buy_scan=_buy_scan(t62))
     t.eq("条件回稳不自动恢复", len(af.visible_items(cfg=cfg)), 0)
 
+    # ---- 兜底止损（未录止损）：已读后不参与 30 分钟冷却，避免整天刷屏
+    for path in (af.feed_path(cfg), af.ack_path(cfg)):
+        if os.path.exists(path):
+            os.remove(path)
+    fb0 = t62 + _dt.timedelta(minutes=1)
+    fb_cand = dict(_cand(code="600410", price=9.2), stop_fallback=True)
+    af.update(cfg, [fb_cand], scan=_scan(fb0), now=fb0,
+              buy_candidates=[], buy_scan=_buy_scan(fb0))
+    fb_key = af.load_feed(cfg)["items"][0]["key"]
+    af.ack(cfg, keys=[fb_key], now=fb0)
+    fb31 = fb0 + _dt.timedelta(minutes=31)
+    af.update(cfg, [fb_cand], scan=_scan(fb31), now=fb31,
+              buy_candidates=[], buy_scan=_buy_scan(fb31))
+    t.eq("兜底止损已读后不自动恢复", len(af.visible_items(cfg=cfg)), 0)
+    t.ok("兜底止损标记随 feed 保留",
+         any(r.get("stop_fallback") for r in af.load_feed(cfg).get("items") or []))
+
     # ---- 距止损预警带：kind sell、离开带即隐藏、已读不冷却、不进报表
     for path in (af.feed_path(cfg), af.ack_path(cfg)):
         if os.path.exists(path):

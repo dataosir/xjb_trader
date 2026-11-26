@@ -43,7 +43,7 @@ indie-build-log 用 CEO/CMO/CTO/COO 四帽管商业化漏斗；TEA 在**攒证�
 
 **Do**
 
-- 每日 `seed-plan`；每周 ≥1 次全量 `review`（菜单 `8`）  
+- 每日 `seed-plan`；每周 ≥1 次全量 `review`（菜单 `9`）  
 - 读缺口看板：待 T+1、待 T+3、低吸条数、影子桶对照——**只观察，不因数字难看而要求改闸**  
 - 调参冲动 → 记入 [`02-user-feedback.md`](02-user-feedback.md) 反馈日志，**当天不开 config PR**  
 - 实盘窗口内只跑计划内 `run`；FORCE / 破纪律事件记周报

@@ -60,6 +60,7 @@ HIDDEN = [
     "tea.tests.checks",
     "tea.tests.checks.alert_feed",
     "tea.tests.checks.followthrough",
+    "tea.tests.checks.outcomes",
     "tea.tests.checks.portfolio",
     "tea.tests.checks.screening",
     "tea.tests.checks.reporting",
@@ -67,8 +68,10 @@ HIDDEN = [
     "tea.tests.checks.watch_pool",
     # 分析层
     "tea.analysis",
+    "tea.analysis.calibration",
     "tea.analysis.expectancy",
     "tea.analysis.followthrough",
+    "tea.analysis.signal_outcomes",
     "tea.analysis.identity",
     "tea.analysis.pricetrack",
     "tea.analysis.sentiment",

@@ -38,6 +38,7 @@
 | B-P1-08 | 观察池盘中邮件提醒（launchd 每分钟） | F16/F10 | **已落地** | [`F16-watch-alert-notify`](03-features/F16-watch-alert-notify.md)；含 F18 macOS/Bark |
 | B-P1-09 | `scan_anchor` 主样本幂等（primary/manual/winrate） | F03/F11 | **已落地** | `seed_records`/`scan_details`/accumulator 防重复扫污染 |
 | B-P1-10 | `tea launchd doctor` + 一键重装 | ops | **已落地** | `ops/install-launchd-all.sh`；仓库迁移后自检 |
+| B-P1-11 | 信号结果账本 + 校准/反事实看板 | F20 | **已落地** | 提醒/淘汰/扫描 T+1/3/5；分桶 CI、Brier、硬闸反事实、宽度粗估只读展示 |
 
 ## P2 · 样本门槛未达 · HOLD
 

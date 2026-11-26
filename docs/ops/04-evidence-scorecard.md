@@ -10,7 +10,7 @@
 
 | 动作 | 命令 / 入口 | 取什么 |
 |---|---|---|
-| 缺口看板 | `tea review` 或菜单 `8` | 待 T+1 / 待 T+3、新闸后可买 n |
+| 缺口看板 | `tea review` 或菜单 `9` | 待 T+1 / 待 T+3、新闸后可买 n |
 | 跟涨汇总 | `tea review` 输出 `followthrough` 段 | 全样本 T+1≥3%、T+3>0 |
 | 影子桶 | 同上 `shadow_t3` 或周五 `tea weekly` | 萌芽 / 前三非突破 / 合计 T+3>0 |
 | 运营纪律 | `logs/daily/seed/`、`review/` 日录 | 本周 seed-plan / review 是否漏跑 |

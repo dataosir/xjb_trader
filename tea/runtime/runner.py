@@ -21,7 +21,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from tea.analysis import followthrough as ft_mod, pricetrack, shadow_lab, stats
+from tea.analysis import calibration, followthrough as ft_mod, pricetrack, shadow_lab, signal_outcomes, stats
 from tea.analysis.sentiment import data_gap_summary, format_data_gap_banner, format_weather, get_sentiment
 from tea.config.config_store import Config, load_config
 from tea.core import logger as logger_mod, notify, utils
@@ -704,6 +704,16 @@ def close_review(cfg: Optional[Config] = None, market: Optional[Market] = None,
     io.say(ft_mod.format_stage_b_status(cfg))
     io.say(ft_mod.format_lowbuy_status(cfg))
 
+    # 1.1 信号结果账本（提醒 / 淘汰 / 扫描）+ 校准看板
+    io.say("  ⏳ 回填信号结果（提醒/淘汰/扫描）...")
+    with utils.timed("信号结果回填", io, threshold=0.5):
+        sout = signal_outcomes.update(mk, cfg, io=io)
+    out["signal_outcomes"] = sout
+    io.say(f"  信号结果：新增 {sout.get('added')} 条，回填 {sout.get('filled')}/"
+           f"{sout.get('fetched')}，累计 {sout.get('total')} 条")
+    io.say(signal_outcomes.format_summary(cfg=cfg))
+    io.say(calibration.format_console(cfg=cfg, compact=True))
+
     # 2. 观察池复核
     sent = sent if sent is not None else weather(cfg, mk, io=io)
     io.say("  ⏳ 逐只复核观察池...")
@@ -984,22 +994,36 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
             continue
         watch_to_send.append(cand)
 
-    pos_scan: Dict[str, Any] = {"scanned": 0, "candidates": [], "errors": [], "missing_levels": []}
+    pos_scan: Dict[str, Any] = {"scanned": 0, "candidates": [], "errors": [],
+                                "missing_levels": [], "data_warnings": []}
     pos_to_send: List[dict] = []
     if held:
         pos_scan = position_alert.scan_alerts(mk, cfg)
         if pos_scan.get("missing_levels"):
             log.debug("tea.alert positions missing stop/target n=%d",
                       len(pos_scan["missing_levels"]))
+        warnings = pos_scan.get("data_warnings") or []
+        if warnings and not position_alert.data_warning_sent(today, cfg):
+            position_alert.mark_data_warning_sent(
+                today, cfg, meta={"items": warnings[:12]})
+            out["position_data_warnings"] = warnings
+            codes = "、".join(str(w.get("code")) for w in warnings[:12])
+            log.warning("tea.alert positions missing actual levels n=%d codes=%s",
+                        len(warnings), codes)
+            io.say(f"  ⚠ 持仓数据不完整：{len(warnings)} 只缺实际止损/止盈"
+                   f"（{codes}），当前按兜底值提醒；请用 tea pos-add --sl/--tp 补录")
         for cand in pos_scan.get("candidates") or []:
             code = cand.get("code")
             pos_condition = cand.get("condition")
             # 距止损预警带只进菜单栏 feed，不发邮件、不占用卖点去重。
             if pos_condition == position_alert.CONDITION_NEAR_STOP:
                 continue
-            if dedupe and not position_alert.should_alert(today, code, pos_condition, cfg):
+            if dedupe and not position_alert.should_alert(
+                    today, code, pos_condition, cfg,
+                    fallback=bool(cand.get("stop_fallback"))):
                 out["skipped_positions"].append({"code": code, "condition": pos_condition})
-                log.info("tea.alert position cooldown %s condition=%s", code, pos_condition)
+                log.info("tea.alert position cooldown %s condition=%s fallback=%s",
+                         code, pos_condition, bool(cand.get("stop_fallback")))
                 continue
             pos_to_send.append(cand)
 
@@ -1067,6 +1091,7 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
                     today, code, pos_condition, cfg,
                     meta={"entry": cand.get("entry"), "price": cand.get("price"),
                           "stop": cand.get("stop"), "target": cand.get("target"),
+                          "stop_fallback": bool(cand.get("stop_fallback")),
                           "channels": ok_ch})
                 out["sent_positions"].append(
                     {"code": code, "condition": pos_condition, "channels": ok_ch})

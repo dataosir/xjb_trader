@@ -319,10 +319,17 @@ def format_positions(cfg: Optional[Config] = None) -> str:
     if not ps:
         lines.append("  当前空仓")
         return "\n".join(lines)
+    missing = [p for p in ps
+               if p.get("stop") is None and p.get("sl_pct") is None
+               or p.get("target") is None and p.get("tp_pct") is None]
     for p in ps:
+        warn = " ⚠缺止损/止盈" if p in missing else ""
         lines.append(f"  {p['code']} {p.get('name')} {p.get('shares')} 股 @ {utils.num(p.get('entry'))} "
                      f"[{p.get('stage')}] 止损 {utils.pct(p.get('sl_pct'))} 止盈 {utils.pct(p.get('tp_pct'))} "
-                     f"开仓 {p.get('opened_date')}")
+                     f"开仓 {p.get('opened_date')}{warn}")
+    if missing:
+        lines.append("  ⚠ 有持仓未录实际止损/止盈，当前卖点按兜底百分比估算；"
+                     "请用 tea pos-add --sl/--tp 补录，不要凭提醒反推。")
     return "\n".join(lines)
 
 

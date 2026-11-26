@@ -21,6 +21,7 @@
 - 统计归因（胜率、R 分布、期望值）  
 - 质量确认展示：SEED 控制台/Markdown 与种子/胜率邮件每票附 `质量x/2`；周报分档（双确认/单确认/无确认）含 T+1≥3%、T+3/T+5 与受影响股票明细（只读）  
 - 买卖点汇总：日终运维摘要、WEEKLY 报告/邮件、SEED 报告/种子邮件引用 `alert_history.json` 按日快照（数量/条件分布/明细，只读）  
+- 校准与反事实（F20）：周报插入分桶 CI、概率校准/Brier、硬闸反事实、止损/止盈宽度粗估与数据健康；只读展示，不改门槛  
 
 **Out**
 
@@ -46,9 +47,9 @@
 
 - `tea/reporting/report.py` / `weekly.py` / `alerts.py` / `seed_trace.py` / `retrospective.py`  
 - `tea/screening/seed_report.py`  
-- `tea/analysis/stats.py`  
+- `tea/analysis/stats.py` / `tea/analysis/calibration.py`（F20）  
 - `tea/runtime/runner.py` · `daily_status` / `stats_report` / `weekly_report`  
-- CLI：`status` / `stats` / `weekly` / `weekly-email`（F17 邮件投递） / **`retrospective`** / `accum` / `trace` / `trades`
+- CLI：`status` / `stats` / `weekly` / `weekly-email`（F17 邮件投递） / **`outcomes`** / **`retrospective`** / `accum` / `trace` / `trades`
 
 ## 7. 验收标准
 
@@ -57,6 +58,7 @@
 - [ ] `weekly` 含纪律自查项  
 - [ ] `weekly` 含质量确认分档表与受影响股票（含 T+3/T+5），且只读不改闸  
 - [ ] 日报/周报/SEED 报告含买卖点数量、条件分布与明细；报表数据缺失时不影响其它段落生成  
+- [ ] 周报含 F20 校准/反事实段（分桶 CI、Brier、硬闸反事实、宽度粗估），且只读不改闸  
 - [ ] 颜色自测 `check_colors` 通过  
 
 ## 8. 已知缺口 / 待迭代

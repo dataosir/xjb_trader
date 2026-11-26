@@ -126,6 +126,17 @@ def check_buy_record(t: Suite, cfg: Config) -> None:
                                      name="测试标的", sync=False, cfg=c, io=io)
         t.ok("测试标的拒绝写入", test is None)
         t.ok("测试标的未落仓", portfolio.find_position("000000", c) is None)
+
+        # ---- 缺实际风控位时，持仓列表必须显式提示补录
+        state = portfolio.load_state(c)
+        for p in state.get("positions") or []:
+            if p.get("code") == "600900":
+                for key in ("stop", "target", "sl_pct", "tp_pct"):
+                    p.pop(key, None)
+        portfolio.save_state(state, c)
+        txt = portfolio.format_positions(c)
+        t.ok("持仓列表标记缺止损止盈", "⚠缺止损/止盈" in txt)
+        t.ok("持仓列表提示补录", "不要凭提醒反推" in txt)
     finally:
         if old_home is None:
             os.environ.pop("TEA_HOME", None)

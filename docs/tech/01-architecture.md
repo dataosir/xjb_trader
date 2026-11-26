@@ -45,7 +45,9 @@ Screener 四步流 → Preflight 9分+VETO → _winrate_gate
     ↓
 T+1 窗口 run → gates + phases → 持仓 / trades
     ↓
-review → followthrough 回填 T+n → accumulator / stats
+review → followthrough 回填 T+n → signal_outcomes 回填提醒/淘汰/扫描 → calibration 只读看板
+    ↓
+accumulator / stats
     ↓
 （可选）launchd 每分钟 watch-alert → SMTP 邮件（观察池买点 + 持仓卖点，F16；不自动下单/平仓）
 ```
@@ -68,6 +70,7 @@ review → followthrough 回填 T+n → accumulator / stats
 | `tea/portfolio/watch_pool.py` | F10 / F16 |
 | `tea/core/notify.py` | F16（SMTP，标准库） |
 | `tea/analysis/followthrough.py` | F11 |
+| `tea/analysis/signal_outcomes.py` `tea/analysis/calibration.py` | F20 |
 | `tea/reporting/*` | F12 |
 | `tea/config/*` | F13 |
 | `tea/data/*` | F14 |

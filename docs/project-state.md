@@ -38,7 +38,7 @@
 
 **以攒证据为主**：缺口看板盯 T+1/T+3；影子桶（萌芽∪前三非突破）对照 **T+3>0≥60%**（验收门槛，非收益承诺）；**影子指标实验只记录不进闸**（板块强度/坏组合/跨通道共识/布林带宽，每桶 n≥30 且前后半段差 ≤20pp 才讨论）；巩固可买硬闸；低吸空池只观察。
 
-已落地（代码）：…**F10 观察轨资格复检**（预审不再符合入池口径自动剔除，`watch.auto_prune_ineligible`）…**F05 胜率选股 T+3 获利概率**（板块/阶段/涨幅桶几何均值 + 展示/硬闸/落盘）…**review launchd 直调 python（修复 Downloads 下 bash Operation not permitted）**、…**scan_anchor 主样本幂等**（primary/manual/winrate；`seed_records`/`scan_details`/accumulator 防早盘重复扫污染）、…**F16 观察池盘中邮件提醒**（…**邮件含建议挂单价/止损/止盈/计划止盈 T+1~T+3**；**种子可买/观察/前夕主列表 + 候选明细同步展示挂单价/计划止盈路径**；**挂单价改乖离自适应纪律回踩（非 MA20 锚定），回踩轨止损/止盈按挂单价重算**；**控制台/SEED 核心数据高亮**；**F01 市场天气屏语义色高亮（热点/情绪/涨跌比/连板涨停等）**）、**操作日录**（`logs/daily/{seed|winrate|review|watch_alert|weekly_email|ops_summary}/` 按天单文件，无操作无文件，**默认保留 7 天**）、**集中错误日志**（`logs/error.log`：Python ERROR + cron 失败 + **launchd stderr 增量同步** + 未捕获异常）、**日终运维摘要邮件**（`ops_summary`：`scheduled_review` 后自动发）、**F17 每周选股周报邮件**（精简摘要 + 本地完整 `WEEKLY_*.md`）、**F19 菜单栏盘中提醒**（`alert_feed.json` schema=2 + Swift 菜单栏 App，买点/卖点合并计数、分节明细、读时过滤已读、当天已读「历史记录」子菜单，按日快照汇入日终摘要/周报/SEED 报告，`tea menubar` 安装；feed 与通知渠道就绪解耦，邮件漏收/未配通道时仍可回看）、**F19 菜单栏买点快捷记录买入**（买点条目「记录买入（按股数/金额）」→ `tea buy-record`：新开/加权加仓/覆盖，成功后移出观察池并只清买点提醒，卖点保留；菜单与 CLI 只登记成交、不下单；LaunchAgent 带 Python 调用参数，升级需 `tea menubar install`）、**F19 止损已读冷却**（ack 记 `key_times`；止损已读满 `alert.position_stop_realert_min`（默认 30 分钟）仍触发则自动恢复未读，止盈保持当天一次；旧 ack 无时间戳不自动恢复）、**F19 止损预警带**（现价距止损 ≤`alert.position_near_stop_pct`（默认 1%）且未破线时菜单栏黄色「止损预警」并显示距止损百分比，只剩预警时标题转黄；只进菜单，不发邮件、不进按日快照/报表与卖点去重；离开预警带即隐藏，破线转红色止损；可用 `alert.position_near_stop_enabled`/带宽关闭）…
+已落地（代码）：…**F10 观察轨资格复检**（预审不再符合入池口径自动剔除，`watch.auto_prune_ineligible`）…**F05 胜率选股 T+3 获利概率**（板块/阶段/涨幅桶几何均值 + 展示/硬闸/落盘）…**review launchd 直调 python（修复 Downloads 下 bash Operation not permitted）**、…**scan_anchor 主样本幂等**（primary/manual/winrate；`seed_records`/`scan_details`/accumulator 防早盘重复扫污染）、…**F16 观察池盘中邮件提醒**（…**邮件含建议挂单价/止损/止盈/计划止盈 T+1~T+3**；**种子可买/观察/前夕主列表 + 候选明细同步展示挂单价/计划止盈路径**；**挂单价改乖离自适应纪律回踩（非 MA20 锚定），回踩轨止损/止盈按挂单价重算**；**控制台/SEED 核心数据高亮**；**F01 市场天气屏语义色高亮（热点/情绪/涨跌比/连板涨停等）**）、**操作日录**（`logs/daily/{seed|winrate|review|watch_alert|weekly_email|ops_summary}/` 按天单文件，无操作无文件，**默认保留 7 天**）、**集中错误日志**（`logs/error.log`：Python ERROR + cron 失败 + **launchd stderr 增量同步** + 未捕获异常）、**日终运维摘要邮件**（`ops_summary`：`scheduled_review` 后自动发）、**F17 每周选股周报邮件**（精简摘要 + 本地完整 `WEEKLY_*.md`）、**F19 菜单栏盘中提醒**（`alert_feed.json` schema=2 + Swift 菜单栏 App，买点/卖点合并计数、分节明细、读时过滤已读、当天已读「历史记录」子菜单，按日快照汇入日终摘要/周报/SEED 报告，`tea menubar` 安装；feed 与通知渠道就绪解耦，邮件漏收/未配通道时仍可回看）、**F19 菜单栏买点快捷记录买入**（买点条目「记录买入（按股数/金额）」→ `tea buy-record`：新开/加权加仓/覆盖，成功后移出观察池并只清买点提醒，卖点保留；菜单与 CLI 只登记成交、不下单；LaunchAgent 带 Python 调用参数，升级需 `tea menubar install`）、**F19 止损已读冷却**（ack 记 `key_times`；止损已读满 `alert.position_stop_realert_min`（默认 30 分钟）仍触发则自动恢复未读，止盈保持当天一次；旧 ack 无时间戳不自动恢复）、**F19 止损预警带**（现价距止损 ≤`alert.position_near_stop_pct`（默认 1%）且未破线时菜单栏黄色「止损预警」并显示距止损百分比，只剩预警时标题转黄；只进菜单，不发邮件、不进按日快照/报表与卖点去重；离开预警带即隐藏，破线转红色止损；可用 `alert.position_near_stop_enabled`/带宽关闭）、**F20 信号结果账本 + 校准/反事实看板**（`signal_outcomes.json`：提醒/观察池淘汰/扫描候选的 T+1/3/5、MAE/MFE、相对上证；`tea outcomes --update/--calibration`，review 自动回填、weekly 带只读看板；分桶 Wilson CI、概率 Brier、硬闸反事实、止损/止盈宽度粗估；卖点/淘汰按反事实解释，样本不足不改门槛。当前真实账本 211 条，T+3 已回填 153）、**持仓数据健康**（缺实际止损/止盈时 `pos` 标记并每日提示一次；兜底止损不参与 30 分钟复提醒）…
 
 ## 进行中
 
@@ -67,12 +67,14 @@
 
 ## 下一步计划
 
-1. 日循环：**本机** `seed-plan`（14:30）+ `winrate-scan`（14:35）+ `review`（15:01）+ 观察/周报（周五 17:00），本机负责发信；菜单 `8` 可随时补跑；周五 `weekly-email` 发信前再 force review。  
+1. 日循环：**本机** `seed-plan`（14:30）+ `winrate-scan`（14:35）+ `review`（15:01）+ 观察/周报（周五 17:00），本机负责发信；菜单 `9` 可随时补跑；周五 `weekly-email` 发信前再 force review。  
 2. **方案 A 已启动**（rank 5→3）：攒 post-change 样本；盯 rank≤3 T+3、新闸后可买 n≥10；~09-18 复盘对照。归因见 `archive/FACTOR_ATTRIB_2026-09-04.md`。  
 3. 低吸：空池只读 diag；`lowbuy` 回填 ≥30 前不上买入。  
 4. **Ops-2（已建）**：每周日填 [`ops/04-evidence-scorecard.md`](ops/04-evidence-scorecard.md)；首份占位 [`archive/EVIDENCE_SCORECARD_2026-10-29.md`](archive/EVIDENCE_SCORECARD_2026-10-29.md)（NAS 断采 + 方案 A 待验收）。  
-5. **NAS 运维（2026-10-28 排查）**：交易日 **09:00 前在线**（覆盖 14:30–15:10）；`/vol1` 满盘会截断 docs rsync；`ops_summary.only_on_issues=true` 时全绿日不发运维信 — 与 DEFAULTS 不一致时本机改 config，非改闸。  
-6. **NAS 同步交接（2026-11-05 → 2026-11-11 已验收）**：rsync 已对齐；`fund_flow` True；`weather --refresh` 无 AttributeError；`error_log_append` 正文探针通过；selftest 969/975（6 条 Linux/无 HOME 预期失败）。详见 [`ops/12-handoff-2026-11-05-nas-sync.md`](ops/12-handoff-2026-11-05-nas-sync.md) §6。P2 限频/摘要增强仍待独立 Plan。
+5. **F20 证据周检**：每周至少看一次 `tea outcomes --calibration`，重点盯卖点/淘汰的反事实 T+3、
+   硬闸挡下样本与分桶 CI；样本 <30 只记录方向，不改任何门槛。  
+6. **NAS 运维（2026-10-28 排查）**：交易日 **09:00 前在线**（覆盖 14:30–15:10）；`/vol1` 满盘会截断 docs rsync；`ops_summary.only_on_issues=true` 时全绿日不发运维信 — 与 DEFAULTS 不一致时本机改 config，非改闸。  
+7. **NAS 同步交接（2026-11-05 → 2026-11-11 已验收）**：rsync 已对齐；`fund_flow` True；`weather --refresh` 无 AttributeError；`error_log_append` 正文探针通过；selftest 969/975（6 条 Linux/无 HOME 预期失败）。详见 [`ops/12-handoff-2026-11-05-nas-sync.md`](ops/12-handoff-2026-11-05-nas-sync.md) §6。P2 限频/摘要增强仍待独立 Plan。
 
 ---
 
@@ -82,7 +84,7 @@
 |---|---|
 | `docs/INDEX.md` | **权威清单**（增删改 docs 内 md 必同步维护） |
 | `docs/README.md` | 入口 + 4 步闭环（明细见 INDEX） |
-| `docs/prd/` | 完整（F01–F19） |
+| `docs/prd/` | 完整（F01–F20） |
 | `docs/tech/` | 框架已建（00–03） |
 | `docs/ops/` | 框架已建（00–04、05–11；Ops-1 日 SOP + Ops-2 证据周表 + 文档增量同步 §6.1） |
 | `docs/archive/` | 历史策略/评审已迁入 |

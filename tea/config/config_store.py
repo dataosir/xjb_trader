@@ -75,6 +75,8 @@ DEFAULTS: Dict[str, Any] = {
         "alert_feed_ack_file": "alert_feed_ack.json",
         # 按日快照，供日报/周报/种子报告引用（菜单栏历史仍只看当天 feed）
         "alert_history_file": "alert_history.json",
+        # 信号结果账本：提醒/淘汰/扫描候选的 T+1/T+3/T+5 反事实结果（F20）
+        "signal_outcomes_file": "signal_outcomes.json",
         "weekly_email_state_file": "weekly_email_state.json",
         "winrate_email_state_file": "winrate_email_state.json",
         "seed_email_state_file": "seed_email_state.json",
@@ -755,6 +757,14 @@ DEFAULTS: Dict[str, Any] = {
         "p0_gate_date": "2026-08-26",       # 突破+过热禁买后的可买样本起算日
         "t3_up_target": 0.60,               # 验收门槛：影子桶 T+3>0 目标胜率（不承诺收益）
         "shadow_min_samples": 15,           # 影子桶对照最少回填条数才谈「够不够」
+    },
+    # ---------------------------------------------------------- 信号结果账本（F20，只读）
+    "outcomes": {
+        # 提醒/淘汰/扫描候选保留天数；过期且已回填的记录自动清理
+        "keep_days": 180,
+        # 每轮最多抓多少只 K 线；launchd 盘后 review 每次只补到期样本
+        "max_fetch_per_run": 120,
+        "kline_limit": 160,
     },
     # ---------------------------------------------------------- 影子指标实验（只记录不落闸）
     "shadow_lab": {

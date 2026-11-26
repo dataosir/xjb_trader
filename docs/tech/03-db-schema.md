@@ -31,6 +31,7 @@
 | `data/weekly_email_state.json` | 周报邮件去重（按 ISO 周） | `reporting/weekly.py` + `core/notify.py` | F17 |
 | `data/trades.json` | 交易流水 | `portfolio/trades.py` | F09/F12 |
 | `data/seed_records.jsonl` | 种子样本 + T+n 回填 | `analysis/followthrough.py` | F11 |
+| `data/signal_outcomes.json` | 信号结果账本（提醒/淘汰/扫描候选的 T+1/3/5、MAE/MFE、相对指数） | `analysis/signal_outcomes.py` + `runtime/runner.py` | F20 |
 | `data/seed_trace.jsonl` | 落选追溯（结构化） | `reporting/seed_trace.py` | F12 |
 | `data/accumulator.jsonl` | 当日累积事件（含 param_change） | `portfolio/accumulator.py` | F12 |
 | `.tea_sector_cache.json` 等 | 板块/行情缓存 | `data/cache.py` | F14 |
@@ -57,6 +58,22 @@
 | 质量 | `data_status`（`valid`/`legacy`）`data_quality`（`ok`/`degraded`）`backfill_ver` | 失效/降级样本排除归因；回填版本幂等 |
 
 字段增删 → **同步本文 + F11 + `record_seed` + selftest**，并在 CHANGELOG 留痕。
+
+### 3.1 信号结果账本（`signal_outcomes.json`，F20）
+
+一条信号一个对象，`items` 以 `source|date|code|condition` 为键；`source` 为 `alert` /
+`watch` / `scan`。关键字段：
+
+| 字段组 | 示例键 | 用途 |
+|---|---|---|
+| 身份 | `id` `source` `kind` `date` `code` `name` `condition` `condition_label` `reason` | 来源与条件归因 |
+| 行情基准 | `ref_price` `order_price` `base_close` `base_date` `base_low/high` | 信号当日基准；非交易日顺延下一根 K |
+| 结果 | `t1/t3/t5`、`t1_date/t3_date/t5_date`、`mae_t3` `mfe_t3` | 后续第 1/3/5 根收盘涨幅；未来 3 根最大不利/有利波动 |
+| 基准指数 | `bm_t1/t3/t5` `rel_t1/t3/t5` | 上证同期收益与超额（`market.index_secid`） |
+| 状态 | `status`（`pending/partial/done/incomplete`）`attempts` `last_try` `bars_after` | 回填进度与幂等；连续失败的旧样本标 `incomplete` |
+| 元数据 | `created_at` `updated_at` | 审计时间 |
+
+该文件**只读复盘**，不参与选股、提醒或交易；过期且已回填的记录按 `outcomes.keep_days` 清理。
 
 ---
 

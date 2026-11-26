@@ -35,7 +35,7 @@ _LABELS = {
 }
 _COMMON_FIELDS = ("price", "stop", "target", "sl_pct", "tp_pct")
 _SELL_FIELDS = ("entry", "chg_pct", "shares", "pnl", "pnl_pct", "r_multiple",
-                "stop_distance_pct", "stop_basis", "target_basis",
+                "stop_distance_pct", "stop_basis", "target_basis", "stop_fallback",
                 "opened_date", "hold_days", "stage")
 _BUY_FIELDS = ("track", "intraday", "order_price", "order_basis",
                "verdict", "total_score", "pass_threshold", "pullback")
@@ -342,6 +342,7 @@ def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None
         expired = (cooldown > 0 and rec.get("active") is True
                    and rec.get("kind") == KIND_SELL
                    and rec.get("condition") == CONDITION_STOP
+                   and not rec.get("stop_fallback")
                    and aged is not None and aged >= cooldown)
         if new_wave or expired:
             rec["acked"] = False

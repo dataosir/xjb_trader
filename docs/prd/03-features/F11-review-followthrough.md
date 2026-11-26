@@ -26,6 +26,7 @@
 - **影子指标实验**：`shadow_lab` 只记录、只出桶，不进闸；每桶 T+3 满 30 条且前后半段胜率差 ≤20pp 才讨论进闸  
 - **质量确认**：`shadow_lab_quality`（0–2）= 档位（严格档/强势跟涨档 +1）× 板块涨幅（≥4% +1）；随样本落盘，日报/周报展示受影响股票与 T+3/T+5，只用于分层观察  
 - 与 `close_review` 编排（跟涨 + 观察池 + accumulator）  
+- **信号结果账本**（F20）：review 末尾增量回填提醒/淘汰/扫描候选的 T+1/3/5，并打印只读校准看板
 - **自动轻量回填**（默认开）：只跑 `update_results`，不替代全量 `review`
 
 **Out**
@@ -80,8 +81,9 @@
 - `tea/analysis/followthrough.py`（含 `sample_gap_stats` / `shadow_t3_stats` / `compute_shadow_tag`）  
 - `tea/analysis/shadow_lab.py`（影子指标派生字段、分桶、前后半段稳定性）  
 - `tea/portfolio/accumulator.py`  
+- `tea/analysis/signal_outcomes.py` / `tea/analysis/calibration.py`（F20）  
 - `tea/runtime/runner.py` · `close_review` / `maybe_auto_backfill` / `_ft_entries`  
-- CLI：`review` / `followthrough` / **`retrospective [--write]`**；菜单 `8` 盘后复核；复盘工具 `8` 后验遗漏
+- CLI：`review` / `followthrough` / **`outcomes`** / **`retrospective [--write]`**；菜单 `9` 盘后复核；复盘工具 `9` 后验遗漏
 
 ## 7. 验收标准
 
@@ -91,6 +93,7 @@
 - [ ] 自动回填路径不刷 `n/N` 进度，种子收尾最多一行数量摘要  
 - [ ] `review`/`followthrough` 打印缺口看板、影子桶、影子指标实验（含 n/30 与前后半段）与 V1/V2 影子分对照  
 - [ ] 日报/周报展示质量分档的受影响股票与 T+1≥3%、T+3/T+5 表现；不改闸门  
+- [ ] review 末尾增量回填 F20 信号账本，并打印账本摘要 + 校准看板；失败不阻断 review  
 - [ ] 低吸进度可打印  
 - [ ] selftest 覆盖 record/回填/自动回填/缺口/影子关键路径  
 

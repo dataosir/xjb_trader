@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import json
 import logging
 import os
@@ -30,7 +31,7 @@ import sys
 from typing import List, Optional
 
 from tea import __version__
-from tea.analysis import followthrough as ft_mod, pricetrack, shadow_lab
+from tea.analysis import calibration, followthrough as ft_mod, pricetrack, shadow_lab, signal_outcomes
 from tea.analysis.sentiment import clear_cache, format_weather, get_sentiment
 from tea.config import config_store, email_setup, menubar_setup, notify_setup, onboarding, schedules
 from tea.config.config_store import Config, load_config
@@ -413,6 +414,26 @@ def cmd_stats(args, cfg: Config) -> int:
     return 0
 
 
+def cmd_outcomes(args, cfg: Config) -> int:
+    io = _io()
+    if args.update:
+        res = signal_outcomes.update(cfg=cfg, io=io, limit=args.limit,
+                                     force=args.force)
+        io.say(f"信号账本：新增 {res.get('added')} 条，回填 {res.get('filled')}/"
+               f"{res.get('fetched')}，失败 {res.get('failed')}，累计 {res.get('total')} 条")
+    since = None
+    if args.days:
+        since = (utils.now().date() - _dt.timedelta(days=args.days)).isoformat()
+    st = signal_outcomes.summary(cfg, since=since)
+    if args.json:
+        print(json.dumps(st, ensure_ascii=False, indent=2, default=str))
+    else:
+        io.say(signal_outcomes.format_summary(st, cfg))
+        if args.calibration:
+            io.say(calibration.format_console(cfg=cfg, compact=True))
+    return 0
+
+
 def cmd_weekly(args, cfg: Config) -> int:
     runner.weekly_report(days=args.days, cfg=cfg, io=_io(), write=not args.no_write)
     return 0
@@ -690,9 +711,10 @@ SUBMENUS = {
         ("3", "跟涨经验", ["followthrough"]),
         ("4", "交易流水", ["trades"]),
         ("5", "统计与归因", ["stats"]),
-        ("6", "周复盘报告", ["weekly"]),
-        ("7", "周报邮件（周五自动发）", ["weekly-email"]),
-        ("8", "后验遗漏分析", ["retrospective"]),
+        ("6", "信号结果 / 校准看板", ["outcomes"]),
+        ("7", "周复盘报告", ["weekly"]),
+        ("8", "周报邮件（周五自动发）", ["weekly-email"]),
+        ("9", "后验遗漏分析", ["retrospective"]),
     ],
     "配置与维护": [
         ("1", "配置一览", ["config", "list"]),
@@ -1149,6 +1171,15 @@ def build_parser() -> argparse.ArgumentParser:
     sa = sub.add_parser("stats", help="统计与归因")
     sa.add_argument("--write", action="store_true", help="同时写 STATS_*.md")
     sa.set_defaults(func=cmd_stats)
+
+    oc = sub.add_parser("outcomes", help="信号结果账本（提醒/淘汰/扫描的 T+1/3/5）")
+    oc.add_argument("--update", action="store_true", help="先同步信号并回填行情")
+    oc.add_argument("--force", action="store_true", help="忽略到期判断重抓（配合 --update）")
+    oc.add_argument("--limit", type=int, help="本次最多回填多少条（默认 outcomes.max_fetch_per_run）")
+    oc.add_argument("--days", type=int, default=30, help="汇总最近 N 天（默认 30，0=全部）")
+    oc.add_argument("--json", action="store_true")
+    oc.add_argument("--calibration", action="store_true", help="同时打印校准与反事实看板")
+    oc.set_defaults(func=cmd_outcomes)
 
     wk = sub.add_parser("weekly", help="周复盘（纪律自查 + 归因）")
     wk.add_argument("--days", type=int, default=7)
