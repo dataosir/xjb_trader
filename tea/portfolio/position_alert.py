@@ -218,6 +218,7 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
         near_pct = 0.0
     out: Dict[str, object] = {
         "scanned": len(poss),
+        "positions": [],
         "candidates": [],
         "errors": [],
         "missing_levels": [],
@@ -239,18 +240,66 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
             })
         if stop is None and target is None:
             out["missing_levels"].append({"code": code, "name": name})
-            continue
+
+        entry = float(lv.get("entry") or 0.0)
+        shares = int(pos.get("shares") or 0)
+        sl_pct = lv.get("sl_pct")
+        holding = {
+            "code": code,
+            "name": name,
+            "entry": entry,
+            "shares": shares,
+            "price": None,
+            "chg_pct": None,
+            "pnl": None,
+            "pnl_pct": None,
+            "r_multiple": None,
+            "stop": stop,
+            "target": target,
+            "stop_distance_pct": None,
+            "stop_basis": lv.get("stop_basis"),
+            "target_basis": lv.get("target_basis"),
+            "stop_fallback": bool(lv.get("stop_fallback")),
+            "missing_stop": bool(lv.get("missing_stop")),
+            "missing_target": bool(lv.get("missing_target")),
+            "sl_pct": sl_pct,
+            "tp_pct": lv.get("tp_pct"),
+            "opened_date": pos.get("opened_date"),
+            "hold_days": utils.days_between(pos.get("opened_date") or "", utils.today_str()),
+            "stage": pos.get("stage"),
+            "quote_error": None,
+        }
         try:
             quote = mk.get_quote(code) or {}
         except Exception as exc:
             out["errors"].append({"code": code, "error": str(exc)})
+            holding["quote_error"] = str(exc)
+            out["positions"].append(holding)
             continue
         price = quote.get("price")
         if price is None or float(price) <= 0:
             out["errors"].append({"code": code, "error": "无现价"})
+            holding["quote_error"] = "无现价"
+            out["positions"].append(holding)
             continue
         price = float(price)
+        pnl = (price - entry) * shares if entry else None
+        pnl_pct = (price / entry - 1.0) * 100.0 if entry else None
+        r_mult = (pnl_pct / float(sl_pct)) if (pnl_pct is not None and sl_pct) else None
+        stop_distance_pct = ((price / float(stop) - 1.0) * 100.0) if stop else None
+        holding.update({
+            "price": price,
+            "chg_pct": quote.get("chg_pct"),
+            "pnl": round(pnl, 2) if pnl is not None else None,
+            "pnl_pct": round(pnl_pct, 2) if pnl_pct is not None else None,
+            "r_multiple": round(r_mult, 2) if r_mult is not None else None,
+            "stop_distance_pct": (round(stop_distance_pct, 2)
+                                  if stop_distance_pct is not None else None),
+        })
+        out["positions"].append(holding)
 
+        if stop is None and target is None:
+            continue
         # 同一根行情同时越线时按止损优先，与 followthrough._simulate_exit 保守口径一致。
         if stop is not None and price <= float(stop):
             condition = CONDITION_STOP
@@ -263,38 +312,11 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
         else:
             continue
 
-        entry = float(lv.get("entry") or 0.0)
-        shares = int(pos.get("shares") or 0)
-        pnl = (price - entry) * shares if entry else None
-        pnl_pct = (price / entry - 1.0) * 100.0 if entry else None
-        sl_pct = lv.get("sl_pct")
-        r_mult = (pnl_pct / float(sl_pct)) if (pnl_pct is not None and sl_pct) else None
-        stop_distance_pct = ((price / float(stop) - 1.0) * 100.0) if stop else None
-        rec = {
-            "code": code,
-            "name": name,
+        rec = dict(holding)
+        rec.update({
             "condition": condition,
             "condition_label": CONDITION_LABELS[condition],
-            "entry": entry,
-            "price": price,
-            "chg_pct": quote.get("chg_pct"),
-            "shares": shares,
-            "pnl": round(pnl, 2) if pnl is not None else None,
-            "pnl_pct": round(pnl_pct, 2) if pnl_pct is not None else None,
-            "r_multiple": round(r_mult, 2) if r_mult is not None else None,
-            "stop": stop,
-            "target": target,
-            "stop_distance_pct": (round(stop_distance_pct, 2)
-                                  if stop_distance_pct is not None else None),
-            "stop_basis": lv.get("stop_basis"),
-            "target_basis": lv.get("target_basis"),
-            "stop_fallback": bool(lv.get("stop_fallback")),
-            "sl_pct": sl_pct,
-            "tp_pct": lv.get("tp_pct"),
-            "opened_date": pos.get("opened_date"),
-            "hold_days": utils.days_between(pos.get("opened_date") or "", utils.today_str()),
-            "stage": pos.get("stage"),
-        }
+        })
         rec["body"] = format_alert_body(rec)
         out["candidates"].append(rec)
     return out

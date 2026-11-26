@@ -10,7 +10,9 @@
 - 突破确认：`add-confirm` 补约 70%。  
 - 实盘已买：`pos-add` 补登；盘中从菜单栏买点提醒成交时用 `buy-record` 快捷补登
   （按股数或按金额，默认加权加仓，`--replace` 覆盖）；卖出：`close`。  
-- `pos` / `capital` 查看盈亏与种子对照。
+- 加仓/减仓/清仓已在券商成交后，可从菜单栏「持仓（N）」直接登记，不必再切命令行；
+  `close --shares` 支持部分减仓，保留剩余仓位。
+- `pos` / `capital` 查看盈亏与种子对照；`pos --refresh` 刷新菜单持仓面板的行情快照。
 
 ## 3. 功能范围
 
@@ -19,13 +21,15 @@
 - 总资金读写  
 - 持仓增删、确认仓、平仓（全平/部分）  
 - 实盘成交快速补登 `buy-record`（新开/加权加仓/覆盖；可按金额折整手）  
-- 交易流水  
-- 持仓与当日种子命中对照展示  
+- 菜单栏持仓面板的加仓/减仓/清仓快捷登记（只写账本，不下单）
+- 交易流水
+- 持仓行情快照 `holdings_snapshot.json`（只做展示缓存，账本仍以 `capital_state.json` 为准）
+- 持仓与当日种子命中对照展示
 
 **Out**
 
-- 自动下单  
-- 复杂组合优化 / 多账户（可用 `TEA_HOME` 沙箱隔离）  
+- 自动下单 / 自动平仓 / 接券商
+- 复杂组合优化 / 多账户（可用 `TEA_HOME` 沙箱隔离）
 
 ## 4. 主流程与边界
 
@@ -35,9 +39,23 @@
 4. `buy-record`：同一代码默认加仓——股数累加、按总成本算加权均价、`fee` 逐笔累加；
    未显式给止损止盈时保留原值，给了则按新均价重算 `stop`/`target`；`--replace` 覆盖原记录
    （保留 id 与建仓时间）。补登只写账本，不产生委托；菜单栏调用时成功后移出观察池并只清买点提醒。
+5. `close`：不给 `--shares` 为全部卖出；给 `--shares N` 为部分平仓。
+   - 卖出费：`sell_fee = fees(price × N, "sell")`；已累计买入费按 `N / 原股数` 分摊，
+     本次 PnL = `(price - entry) × N - buy_fee_sold - sell_fee`。
+   - 剩余持仓：`shares/cost` 按剩余股数更新，`fee = 原 fee - buy_fee_sold`；
+     `entry/stop/target/sl_pct/tp_pct/id/opened_at/opened_date/stage` 不变。
+   - `stage=full`：`gray_shares = full_shares = 剩余`、`confirm_shares = 0`；
+     `stage=gray`：`gray_shares` 扣减本次卖出、`confirm_shares` 保持、
+     `full_shares = gray_shares + confirm_shares`，继续满足 3/7 不变式。
+   - 只有剩余股数为 0 才删除持仓、标记 `pricetrack` 已卖出，并清理该代码当天卖点提醒；
+     部分减仓保留卖点提醒。
+6. 每笔卖出（含部分减仓）在 `trades.json` 独立记一条：`shares=本次卖出`、`partial`、
+   `remaining_shares`；`stats`/`weekly` 按已实现盈亏口径统计，同一持仓可能有多条卖出流水。
 
 **边界**：股数/价格以用户输入或现价为准；行情延迟可能导致账本与实盘短暂不一致——以用户确认为准。
 加仓非幂等，重复登记需用 `--replace` 修正；补登不会自动下单或平仓。
+减仓股数必须 `0 < N <= 当前持仓`，越界直接拒绝且不写流水；菜单不校验整手/T+1，以券商实际成交为准。
+旧持仓 `fee` 缺失时按手续费公式兜底分摊，实际佣金以用户录入/系统估算为准。
 
 ## 5. 关键配置键
 
@@ -49,18 +67,24 @@
 
 ## 6. 代码锚点
 
-- `tea/portfolio/portfolio.py` / `trades.py`  
-- `tea/runtime/runner.py` · `confirm_position` / `close_trade` / `buy_plan_item` / `record_buy` / `holdings_review`  
-- CLI：`pos` / `pos-add` / `pos-rm` / `capital` / `add-confirm` / `close` / `buy-record` / `trades`
+- `tea/portfolio/portfolio.py` / `trades.py` / `holdings.py`
+- `tea/runtime/runner.py` · `confirm_position` / `close_trade` / `buy_plan_item` / `record_buy` / `holdings_review`
+- `packaging/menubar/TeaAlertBar.swift` · 持仓面板与快捷登记（`tea close` / `buy-record` / `pos --refresh`）
+- CLI：`pos`（`--refresh`）/ `pos-add` / `pos-rm` / `capital` / `add-confirm` /
+  `close`（`--shares` / `--price`）/ `buy-record` / `trades`
 
 ## 7. 验收标准
 
-- [ ] 原子写 `capital_state.json` / `trades.json`  
-- [ ] 平仓后资金回笼与流水一致  
-- [ ] `pos` 展示含种子对照时用 `COLOR_SEED` 而非盈亏色  
-- [ ] 相关 selftest 覆盖仓位算术  
-- [ ] `buy-record` 覆盖新开/整数手折股/加权加仓/覆盖语义；只清买点提醒、不动卖点
-- [ ] `buy-record` 不触发下单/平仓，`000000` 自检标的拒绝写入
+- [x] 原子写 `capital_state.json` / `trades.json`
+- [x] 平仓后资金回笼与流水一致
+- [x] `pos` 展示含种子对照时用 `COLOR_SEED` 而非盈亏色
+- [x] 相关 selftest 覆盖仓位算术
+- [x] `buy-record` 覆盖新开/整数手折股/加权加仓/覆盖语义；只清买点提醒、不动卖点
+- [x] `buy-record` 不触发下单/平仓，`000000` 自检标的拒绝写入
+- [x] `close --shares` 部分平仓：剩余股数/成本/买入费分摊/阶段不变式正确，资金只增加本次 PnL
+- [x] 部分平仓不清卖点、不标记 sold；剩余为 0 的清仓才删持仓、标记 sold 并清当天卖点
+- [x] 0 股或超过持仓的卖出被拒绝，且不写流水、不改持仓
+- [x] 菜单持仓面板的加/减/清仓只写账本，不产生任何券商委托
 
 ## 8. 已知缺口 / 待迭代
 

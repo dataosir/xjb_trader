@@ -21,7 +21,8 @@
 |---|---|---|---|
 | `data/trade_plan.json` | 次日/当日交易计划（纪律锚点） | `portfolio/plan.py` | F07 |
 | `data/daily_state.json` | 单日门禁计数（开仓/评估/复筛） | `screening/gates.py` | F02 |
-| `data/capital_state.json` | 资金与持仓 | `portfolio/portfolio.py` | F09 |
+| `data/capital_state.json` | 资金与持仓（**权威账本**） | `portfolio/portfolio.py` | F09 |
+| `data/holdings_snapshot.json` | 持仓行情快照（现价/涨跌幅/浮盈亏/取数错误，仅供菜单展示；schema=1） | `portfolio/holdings.py` + `runtime/runner.py` | F09/F19 |
 | `data/watch_pool.json` | 观察池 | `portfolio/watch_pool.py` | F10 |
 | `data/watch_alert_state.json` | 观察池买点提醒去重（按日/code/条件） | `portfolio/watch_pool.py` + `core/notify.py` | F16 |
 | `data/position_alert_state.json` | 持仓卖点提醒去重（按日/code/止损或止盈） | `portfolio/position_alert.py` + `core/notify.py` | F16 |
@@ -74,6 +75,49 @@
 | 元数据 | `created_at` `updated_at` | 审计时间 |
 
 该文件**只读复盘**，不参与选股、提醒或交易；过期且已回填的记录按 `outcomes.keep_days` 清理。
+
+### 3.2 持仓行情快照（`holdings_snapshot.json`，F19）
+
+```json
+{
+  "schema": 1,
+  "updated_at": "YYYY-MM-DD HH:MM",
+  "scan_at": "YYYY-MM-DD HH:MM",
+  "scanned": 2,
+  "errors": [],
+  "data_warnings": [],
+  "items": [
+    {
+      "code": "001337", "name": "四川黄金", "shares": 200, "entry": 31.75,
+      "price": 32.40, "chg_pct": 1.2, "pnl": 130.0, "pnl_pct": 2.05,
+      "stop": 29.85, "target": 36.51, "sl_pct": 6, "tp_pct": 15,
+      "stop_basis": "position", "target_basis": "position",
+      "stop_fallback": false, "missing_stop": false, "missing_target": false,
+      "stop_distance_pct": 7.87, "opened_date": "2026-11-25", "hold_days": 1,
+      "stage": "full", "quote_error": ""
+    }
+  ]
+}
+```
+
+- **只做行情缓存与展示**：股数/成本/止损止盈/阶段始终以 `capital_state.json` 为准；
+  菜单按 `code` 合并两者，账本变更立即反映。
+- 由 `tea watch-alert` 每轮扫描后写入，或 `tea pos --refresh` 显式刷新；
+  空持仓也写空 `items`，避免菜单残留旧持仓。
+- 取数失败写 `quote_error` 并计入 `errors`，不中断整轮扫描；不进 `alert_history.json`/报告。
+
+### 3.3 交易流水（`trades.json`，F09）
+
+每笔卖出（含部分减仓）独立一条，关键字段：
+
+| 字段 | 说明 |
+|---|---|
+| `code/name/entry/exit/shares/pnl/fee/reason/date` | 本次卖出股数与已实现盈亏 |
+| `partial` | 是否为部分平仓 |
+| `remaining_shares` | 本次卖出后剩余股数；0 表示清仓 |
+
+部分平仓时买入费按 `shares / 原持仓` 分摊，剩余持仓的 `cost/fee` 同步缩减；
+`entry/stop/target/sl_pct/tp_pct/id/opened_at/opened_date/stage` 不变，3/7 不变式继续成立。
 
 ---
 

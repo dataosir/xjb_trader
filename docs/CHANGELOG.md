@@ -4,6 +4,34 @@
 
 ## [Unreleased]
 
+### 持仓 · 菜单栏持仓面板 + 加仓/减仓/清仓快捷登记 + 部分平仓修复（2026-11-26：账本维护不再回命令行）
+
+盘中加仓/减仓原本每次都要切回终端敲 `buy-record` / `close`，且 `close --shares` 存在
+「接受部分股数却删除整仓」的隐患。现在菜单顶部常驻持仓面板，并对每只持仓提供只写账本的快捷登记：
+
+- **部分平仓修复**（`tea/portfolio/trades.py`）：`close --shares N` 真正保留剩余仓位；
+  买入费按卖出股数比例分摊，`entry/id/opened_at/stage` 不变；full 阶段
+  `gray=full=剩余`，gray 阶段扣减灰度仓并保持 `gray+confirm=full`。只有剩余为 0 才删除持仓；
+  流水新增 `partial` / `remaining_shares`。
+- **持仓快照**（`tea/portfolio/holdings.py`）：`data/holdings_snapshot.json` 只缓存
+  现价/涨跌幅/浮盈亏/取数错误；`capital_state.json` 仍是权威账本。`watch-alert` 每轮刷新，
+  `tea pos --refresh` 可手动刷新；空持仓写空 items，取数失败隔离不中断扫描。
+- **全量持仓扫描**（`position_alert.scan_alerts`）：新增 `positions` 返回所有持仓（含未触发），
+  缺止损/止盈也继续取行情；`candidates` 仍只含触发卖点。
+- **菜单栏**（`TeaAlertBar.swift`）：顶部「持仓（N）」合并账本 + 快照，显示股数/成本/现价/
+  浮盈亏/止损止盈/距止损/阶段；每只提供「记录加仓（股数/金额）/ 记录减仓 / 记录清仓」，
+  清仓二次确认「仅登记账本，不会发出委托」；底部显示资金/成本/快照时间与「刷新持仓行情」。
+  减仓默认一半股数，成功后保留卖点；清仓才清当天卖点，后台统一走 `Process` 直调 Python。
+- **编排**（`runner.py`）：`close_trade` 区分「已减仓（剩余 N 股）」与「已清仓」；
+  只有清仓才 `pricetrack.mark_sold()` 并标记当天卖点已读；`watch-alert` 即使关闭持仓卖点提醒
+  也刷新快照（不发邮件、不写卖点去重）。
+- **安装**（`menubar_setup.py`）：LaunchAgent 增加 `--capital/--holdings`；
+  `tea menubar status` 检查持仓面板参数并显示快照条数与时间；升级需重跑 `tea menubar install`。
+- **配置**：`paths.holdings_snapshot_file`。
+- **文档**：同步 F19/F09、日常工作流、持久化/API、菜单栏运维与 project-state。
+- **自测**：1440/1440 通过；新增部分平仓（费用分摊/阶段不变式/越界拒绝/清仓才 sold 与清卖点）、
+  全量持仓扫描、快照读写/空快照/取数失败隔离、`watch-alert` 刷新与 LaunchAgent 参数断言。
+
 ### 数据 · 信号结果账本 + 校准/反事实看板（2026-11-26：提醒与淘汰也能被复盘）
 
 种子样本只能回答「选出来的票后来怎样」，盘中买卖点、观察池淘汰和扫描近失/落选一直没有后验。

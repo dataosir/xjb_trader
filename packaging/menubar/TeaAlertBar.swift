@@ -1,7 +1,8 @@
-// TEA 菜单栏盘中提醒（F19）：持仓卖点 + 观察池买点
+// TEA 菜单栏盘中提醒（F19）：持仓面板 + 持仓卖点 + 观察池买点
 //
-// 只读 data/alert_feed.json，不参与行情抓取与交易判断。
-// 有未读提醒时标题显示红色计数；点开菜单按卖点/买点分节看明细、标记已读。
+// 只读 data/alert_feed.json、capital_state.json 与 holdings_snapshot.json，
+// 不参与交易判断。有未读提醒时标题显示红色计数；点开菜单顶部是持仓面板，
+// 可记录加仓/减仓/清仓（只写账本，不发委托），再往下按卖点/买点分节看提醒。
 // 已读写入同目录 alert_feed_ack.json，与 Python 侧 tea alert-feed 共用；
 // 「历史记录」子菜单展示当天已读条目（跨日随 feed 清理）。
 
@@ -38,6 +39,10 @@ func signedPct(_ value: Double?) -> String {
 func scoreText(_ value: Double?) -> String {
     guard let v = value else { return "—" }
     return v.rounded() == v ? String(format: "%.0f", v) : String(format: "%.1f", v)
+}
+
+func moneyText(_ value: Double) -> String {
+    return String(format: "%.2f", value)
 }
 
 struct AlertItem {
@@ -128,6 +133,95 @@ struct AlertItem {
     var isNearStop: Bool { condition == "stop_near" }
 }
 
+struct HoldingItem {
+    let code: String
+    let name: String
+    let shares: Int
+    let entry: Double
+    let stop: Double?
+    let target: Double?
+    let slPct: Double?
+    let tpPct: Double?
+    let stage: String
+    let openedDate: String
+    let holdDays: Int?
+    let missingStop: Bool
+    let missingTarget: Bool
+    let stopBasis: String
+    let targetBasis: String
+    let price: Double?
+    let chgPct: Double?
+    let stopDistancePct: Double?
+    let quoteError: String
+
+    init?(ledger: [String: Any], snap: [String: Any]?) {
+        let code = asString(ledger["code"])
+        guard !code.isEmpty else { return nil }
+        let shares = Int(asDouble(ledger["shares"]) ?? 0)
+        guard shares > 0 else { return nil }
+        let slPct = asDouble(ledger["sl_pct"])
+        let tpPct = asDouble(ledger["tp_pct"])
+        let stop = asDouble(ledger["stop"]) ?? asDouble(snap?["stop"])
+        let target = asDouble(ledger["target"]) ?? asDouble(snap?["target"])
+        let rawName = asString(ledger["name"])
+        self.code = code
+        self.name = rawName.isEmpty ? code : rawName
+        self.shares = shares
+        self.entry = asDouble(ledger["entry"]) ?? 0
+        self.slPct = slPct
+        self.tpPct = tpPct
+        self.stop = stop
+        self.target = target
+        self.stage = asString(ledger["stage"])
+        self.openedDate = asString(ledger["opened_date"])
+        self.holdDays = (asDouble(snap?["hold_days"])).map { Int($0) }
+        self.missingStop = stop == nil && slPct == nil
+        self.missingTarget = target == nil && tpPct == nil
+        self.stopBasis = asString(snap?["stop_basis"])
+        self.targetBasis = asString(snap?["target_basis"])
+        self.price = asDouble(snap?["price"])
+        self.chgPct = asDouble(snap?["chg_pct"])
+        self.stopDistancePct = asDouble(snap?["stop_distance_pct"])
+        self.quoteError = asString(snap?["quote_error"])
+    }
+
+    var pnlPct: Double? {
+        guard let price = price, entry > 0 else { return nil }
+        return (price / entry - 1.0) * 100.0
+    }
+
+    var pnl: Double? {
+        guard let price = price else { return nil }
+        return (price - entry) * Double(shares)
+    }
+
+    var quoteLabel: String {
+        if let pct = pnlPct { return signedPct(pct) }
+        if !quoteError.isEmpty { return "行情失败" }
+        return "行情待刷新"
+    }
+
+    var stageLabel: String {
+        if stage == "gray" { return "灰度仓" }
+        if stage == "full" { return "满仓" }
+        return stage.isEmpty ? "—" : stage
+    }
+}
+
+final class HoldingAction: NSObject {
+    let code: String
+    let name: String
+    let shares: Int
+    let price: Double?
+
+    init(holding: HoldingItem) {
+        self.code = holding.code
+        self.name = holding.name
+        self.shares = holding.shares
+        self.price = holding.price ?? holding.entry
+    }
+}
+
 final class BuyAction: NSObject {
     let code: String
     let name: String
@@ -135,12 +229,19 @@ final class BuyAction: NSObject {
     let slPct: Double?
     let tpPct: Double?
 
-    init(alert: AlertItem) {
-        self.code = alert.code
-        self.name = alert.name
-        self.price = alert.orderPrice ?? alert.price
-        self.slPct = alert.slPct
-        self.tpPct = alert.tpPct
+    init(code: String, name: String, price: Double?,
+         slPct: Double?, tpPct: Double?) {
+        self.code = code
+        self.name = name
+        self.price = price
+        self.slPct = slPct
+        self.tpPct = tpPct
+    }
+
+    convenience init(alert: AlertItem) {
+        self.init(code: alert.code, name: alert.name,
+                  price: alert.orderPrice ?? alert.price,
+                  slPct: alert.slPct, tpPct: alert.tpPct)
     }
 }
 
@@ -150,6 +251,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timer: Timer?
     private var feedPath = ""
     private var ackPath = ""
+    private var capitalPath = ""
+    private var holdingsPath = ""
     private var cliPython = ""
     private var cliWorkdir = ""
     private var teaHome = ""
@@ -159,6 +262,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let nearStopColor = NSColor(srgbRed: 0.95, green: 0.66, blue: 0.10, alpha: 1.0)
     private var items: [AlertItem] = []
     private var historyItems: [AlertItem] = []
+    private var holdings: [HoldingItem] = []
+    private var capital: Double = 0
+    private var capitalLoaded = false
+    private var holdingsAt = ""
+    private var holdingsError = ""
     private var feedDate = ""
     private var scanAt = ""
     private var updatedAt = ""
@@ -175,11 +283,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         reloadFeed()
+        reloadHoldings()
         updateTitle()
 
         let t = Timer(timeInterval: 10.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.reloadFeed()
+            self.reloadHoldings()
             self.updateTitle()
         }
         RunLoop.main.add(t, forMode: .common)
@@ -192,6 +302,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func parseArguments() {
         var feed = ""
+        var capital = ""
+        var holdings = ""
         let args = CommandLine.arguments
         var i = 1
         while i < args.count {
@@ -200,6 +312,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if i + 1 < args.count { value = args[i + 1] }
             switch flag {
             case "--feed": feed = value ?? feed
+            case "--capital": capital = value ?? capital
+            case "--holdings": holdings = value ?? holdings
             case "--python": cliPython = value ?? cliPython
             case "--workdir": cliWorkdir = value ?? cliWorkdir
             case "--tea-home": teaHome = value ?? teaHome
@@ -214,8 +328,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             feed = (NSHomeDirectory() as NSString).appendingPathComponent(".tea/data/alert_feed.json")
         }
         feedPath = (feed as NSString).expandingTildeInPath
-        ackPath = ((feedPath as NSString).deletingLastPathComponent as NSString)
-            .appendingPathComponent("alert_feed_ack.json")
+        let dataDir = (feedPath as NSString).deletingLastPathComponent
+        if capital.isEmpty {
+            capital = (dataDir as NSString).appendingPathComponent("capital_state.json")
+        }
+        if holdings.isEmpty {
+            holdings = (dataDir as NSString).appendingPathComponent("holdings_snapshot.json")
+        }
+        capitalPath = (capital as NSString).expandingTildeInPath
+        holdingsPath = (holdings as NSString).expandingTildeInPath
+        ackPath = (dataDir as NSString).appendingPathComponent("alert_feed_ack.json")
     }
 
     private func loadAck(date: String) -> Set<String> {
@@ -268,6 +390,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         feedError = ""
     }
 
+    private func reloadHoldings() {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: capitalPath)),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            holdings = []
+            capital = 0
+            capitalLoaded = false
+            holdingsAt = ""
+            holdingsError = ""
+            return
+        }
+        capitalLoaded = true
+        capital = asDouble(obj["capital"]) ?? 0
+        let raw = (obj["positions"] as? [[String: Any]]) ?? []
+
+        var snapByCode: [String: [String: Any]] = [:]
+        if let snapData = try? Data(contentsOf: URL(fileURLWithPath: holdingsPath)),
+           let snapObj = try? JSONSerialization.jsonObject(with: snapData) as? [String: Any] {
+            holdingsAt = asString(snapObj["updated_at"])
+            for item in (snapObj["items"] as? [[String: Any]]) ?? [] {
+                let code = asString(item["code"])
+                if !code.isEmpty { snapByCode[code] = item }
+            }
+        } else {
+            holdingsAt = ""
+        }
+        holdings = raw.compactMap {
+            HoldingItem(ledger: $0, snap: snapByCode[asString($0["code"])])
+        }.sorted { $0.code < $1.code }
+        holdingsError = ""
+    }
+
     private func updateTitle() {
         guard let button = statusItem.button else { return }
         if items.isEmpty {
@@ -284,22 +437,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ])
         }
         var tip = "TEA 盘中提醒"
+        if !holdings.isEmpty { tip += " · 持仓 \(holdings.count) 只" }
         if !feedDate.isEmpty { tip += " · \(feedDate)" }
         if !scanAt.isEmpty { tip += " · 扫描 \(scanAt)" }
+        if !holdingsAt.isEmpty { tip += " · 持仓行情 \(holdingsAt)" }
         let warnCount = items.filter { $0.isNearStop }.count
         if warnCount > 0 { tip += " · 止损预警 \(warnCount)" }
         if !feedError.isEmpty { tip += "\n\(feedError)" }
+        if !holdingsError.isEmpty { tip += "\n\(holdingsError)" }
         button.toolTip = tip
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         reloadFeed()
+        reloadHoldings()
         updateTitle()
         rebuildMenu()
     }
 
     private func rebuildMenu() {
         menu.removeAllItems()
+
+        addHoldingsSection()
 
         let headerTitle: String
         if feedDate.isEmpty {
@@ -371,6 +530,124 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !updatedAt.isEmpty {
             menu.addItem(disabled("更新 \(updatedAt)"))
         }
+    }
+
+    private func addHoldingsSection() {
+        guard capitalLoaded || !holdings.isEmpty else { return }
+        let root = NSMenuItem(title: "持仓（\(holdings.count)）", action: nil, keyEquivalent: "")
+        if !holdingsAt.isEmpty { root.toolTip = "行情快照 \(holdingsAt)" } else {
+            root.toolTip = "行情快照未生成，点「刷新持仓行情」"
+        }
+        let sub = NSMenu()
+        if !holdingsError.isEmpty {
+            sub.addItem(disabled("⚠︎ \(holdingsError)"))
+        }
+        if holdings.isEmpty {
+            sub.addItem(disabled("当前空仓"))
+        } else {
+            for holding in holdings {
+                sub.addItem(makeHoldingItem(holding))
+            }
+        }
+        if capitalLoaded {
+            let used = holdings.reduce(0.0) { $0 + $1.entry * Double($1.shares) }
+            sub.addItem(.separator())
+            sub.addItem(disabled("总资金 \(moneyText(capital))　可用 \(moneyText(capital - used))"))
+            sub.addItem(disabled("持仓成本 \(moneyText(used))"
+                + (holdingsAt.isEmpty ? "" : "　行情 \(holdingsAt)")))
+        }
+        sub.addItem(.separator())
+        let refresh = NSMenuItem(title: "刷新持仓行情", action: #selector(refreshHoldings),
+                                 keyEquivalent: "")
+        refresh.target = self
+        refresh.isEnabled = !recording
+        refresh.toolTip = "运行 tea pos --refresh（会联网取现价）"
+        sub.addItem(refresh)
+        root.submenu = sub
+        menu.addItem(root)
+        menu.addItem(.separator())
+    }
+
+    private func makeHoldingItem(_ holding: HoldingItem) -> NSMenuItem {
+        let title = "\(holding.code) \(holding.name) · \(holding.shares)股 · \(holding.quoteLabel)"
+        let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        if let pct = holding.pnlPct {
+            let color: NSColor = pct > 0 ? .systemRed : (pct < 0 ? .systemGreen : .labelColor)
+            root.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [.foregroundColor: color,
+                             .font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
+        }
+        let sub = NSMenu()
+
+        let chg = holding.chgPct.map { signedPct($0) } ?? "—"
+        sub.addItem(disabled("成本 \(priceText(holding.entry))　现价 \(priceText(holding.price))（\(chg)）"))
+        if let pnl = holding.pnl, let pct = holding.pnlPct {
+            sub.addItem(disabled("浮动 \(signedMoney(pnl))（\(signedPct(pct))）"))
+        } else if !holding.quoteError.isEmpty {
+            sub.addItem(disabled("⚠︎ 行情失败：\(holding.quoteError)"))
+        } else {
+            sub.addItem(disabled("行情待刷新，点下方「刷新持仓行情」"))
+        }
+
+        let stopTxt = holding.stop == nil ? "止损 未录入"
+            : "止损 \(priceText(holding.stop))"
+              + (holding.stopBasis.isEmpty ? "" : "（\(holding.stopBasis)）")
+        let targetTxt = holding.target == nil ? "止盈 未录入"
+            : "止盈 \(priceText(holding.target))"
+              + (holding.targetBasis.isEmpty ? "" : "（\(holding.targetBasis)）")
+        sub.addItem(disabled("\(stopTxt)　\(targetTxt)"))
+        if let dist = holding.stopDistancePct {
+            sub.addItem(disabled("距止损 \(signedPct(dist))"))
+        }
+        var meta = "建仓 \(holding.openedDate.isEmpty ? "—" : holding.openedDate)"
+        if let days = holding.holdDays { meta += "　持有 \(days) 天" }
+        meta += "　\(holding.stageLabel)"
+        sub.addItem(disabled(meta))
+        if holding.missingStop || holding.missingTarget {
+            sub.addItem(disabled("⚠ 缺实际止损/止盈，请用 tea pos-add 补录"))
+        }
+
+        sub.addItem(.separator())
+        let byShares = NSMenuItem(title: "记录加仓（按股数）…",
+                                  action: #selector(recordHoldingBuyByShares(_:)),
+                                  keyEquivalent: "")
+        byShares.target = self
+        byShares.representedObject = BuyAction(code: holding.code, name: holding.name,
+                                               price: holding.price ?? holding.entry,
+                                               slPct: nil, tpPct: nil)
+        sub.addItem(byShares)
+
+        let byAmount = NSMenuItem(title: "记录加仓（按金额）…",
+                                  action: #selector(recordHoldingBuyByAmount(_:)),
+                                  keyEquivalent: "")
+        byAmount.target = self
+        byAmount.representedObject = BuyAction(code: holding.code, name: holding.name,
+                                               price: holding.price ?? holding.entry,
+                                               slPct: nil, tpPct: nil)
+        sub.addItem(byAmount)
+
+        let reduce = NSMenuItem(title: "记录减仓…", action: #selector(recordHoldingReduce(_:)),
+                                keyEquivalent: "")
+        reduce.target = self
+        reduce.representedObject = HoldingAction(holding: holding)
+        sub.addItem(reduce)
+
+        let close = NSMenuItem(title: "记录清仓…", action: #selector(recordHoldingClose(_:)),
+                               keyEquivalent: "")
+        close.target = self
+        close.representedObject = HoldingAction(holding: holding)
+        sub.addItem(close)
+
+        sub.addItem(.separator())
+        let copyCode = NSMenuItem(title: "复制股票代码", action: #selector(copyCode(_:)),
+                                  keyEquivalent: "")
+        copyCode.target = self
+        copyCode.representedObject = holding.code
+        sub.addItem(copyCode)
+
+        root.submenu = sub
+        return root
     }
 
     private func disabled(_ title: String) -> NSMenuItem {
@@ -527,6 +804,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         promptBuy(action, byAmount: true)
     }
 
+    @objc private func recordHoldingBuyByShares(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? BuyAction else { return }
+        promptBuy(action, byAmount: false)
+    }
+
+    @objc private func recordHoldingBuyByAmount(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? BuyAction else { return }
+        promptBuy(action, byAmount: true)
+    }
+
     private func promptBuy(_ action: BuyAction, byAmount: Bool) {
         guard !cliPython.isEmpty, !cliWorkdir.isEmpty else {
             showMessage("无法记录买入", "菜单栏 App 版本过旧：请重新运行 tea menubar install",
@@ -590,16 +877,134 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let tp = action.tpPct {
             args.append(contentsOf: ["--tp", String(format: "%.2f", tp)])
         }
-
-        recording = true
-        runBuyCommand(args, title: "\(action.code) \(action.name)")
+        runTeaCommand(args, successTitle: "已记录买入 \(action.code) \(action.name)",
+                      failureTitle: "记录买入失败")
     }
 
-    private func runBuyCommand(_ args: [String], title: String) {
+    @objc private func recordHoldingReduce(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? HoldingAction else { return }
+        guard !cliPython.isEmpty, !cliWorkdir.isEmpty else {
+            showMessage("无法记录减仓", "菜单栏 App 版本过旧：请重新运行 tea menubar install",
+                        warning: true)
+            return
+        }
+        if recording { return }
+
+        let defaultShares = max(1, action.shares / 2)
+        let dialog = NSAlert()
+        dialog.messageText = "记录减仓 \(action.code) \(action.name)"
+        dialog.informativeText = "仅登记你已在券商完成的减仓，不会发出委托。"
+            + "当前持仓 \(action.shares) 股。"
+        dialog.alertStyle = .informational
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 64))
+        let label1 = NSTextField(labelWithString: "减仓股数")
+        label1.frame = NSRect(x: 0, y: 38, width: 80, height: 18)
+        let field1 = NSTextField(frame: NSRect(x: 86, y: 34, width: 170, height: 24))
+        field1.stringValue = "\(defaultShares)"
+        let label2 = NSTextField(labelWithString: "成交价")
+        label2.frame = NSRect(x: 0, y: 6, width: 80, height: 18)
+        let field2 = NSTextField(frame: NSRect(x: 86, y: 2, width: 170, height: 24))
+        if let price = action.price, price > 0 {
+            field2.stringValue = String(format: "%.2f", price)
+        }
+        box.addSubview(label1)
+        box.addSubview(field1)
+        box.addSubview(label2)
+        box.addSubview(field2)
+        dialog.accessoryView = box
+        dialog.addButton(withTitle: "记录减仓")
+        dialog.addButton(withTitle: "取消")
+        dialog.window.initialFirstResponder = field1
+
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
+
+        let priceRaw = field2.stringValue.trimmingCharacters(in: .whitespaces)
+        guard let price = Double(priceRaw), price > 0 else {
+            showMessage("成交价无效", "请重新输入大于 0 的数字。", warning: true)
+            return
+        }
+        let raw = field1.stringValue.trimmingCharacters(in: .whitespaces)
+        guard let shares = Int(raw), shares > 0 else {
+            showMessage("股数无效", "减仓股数必须是大于 0 的整数。", warning: true)
+            return
+        }
+        guard shares <= action.shares else {
+            showMessage("股数超过持仓",
+                        "当前只有 \(action.shares) 股，不能减仓 \(shares) 股。", warning: true)
+            return
+        }
+
+        let args = ["-m", "tea", "close", action.code,
+                    "--shares", "\(shares)",
+                    "--price", String(format: "%.2f", price),
+                    "--reason", "菜单减仓"]
+        runTeaCommand(args, successTitle: "已记录减仓 \(action.code) \(action.name)",
+                      failureTitle: "记录减仓失败")
+    }
+
+    @objc private func recordHoldingClose(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? HoldingAction else { return }
+        guard !cliPython.isEmpty, !cliWorkdir.isEmpty else {
+            showMessage("无法记录清仓", "菜单栏 App 版本过旧：请重新运行 tea menubar install",
+                        warning: true)
+            return
+        }
+        if recording { return }
+
+        let dialog = NSAlert()
+        dialog.messageText = "记录清仓 \(action.code) \(action.name)"
+        dialog.informativeText = "仅登记账本，不会发出委托。请确认你已在券商完成清仓；"
+            + "当前持仓 \(action.shares) 股。"
+        dialog.alertStyle = .warning
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 34))
+        let label = NSTextField(labelWithString: "成交价")
+        label.frame = NSRect(x: 0, y: 8, width: 80, height: 18)
+        let field = NSTextField(frame: NSRect(x: 86, y: 4, width: 170, height: 24))
+        if let price = action.price, price > 0 {
+            field.stringValue = String(format: "%.2f", price)
+        }
+        box.addSubview(label)
+        box.addSubview(field)
+        dialog.accessoryView = box
+        dialog.addButton(withTitle: "记录清仓")
+        dialog.addButton(withTitle: "取消")
+        dialog.window.initialFirstResponder = field
+
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
+        let priceRaw = field.stringValue.trimmingCharacters(in: .whitespaces)
+        guard let price = Double(priceRaw), price > 0 else {
+            showMessage("成交价无效", "请重新输入大于 0 的数字。", warning: true)
+            return
+        }
+
+        let args = ["-m", "tea", "close", action.code,
+                    "--price", String(format: "%.2f", price),
+                    "--reason", "菜单清仓"]
+        runTeaCommand(args, successTitle: "已记录清仓 \(action.code) \(action.name)",
+                      failureTitle: "记录清仓失败")
+    }
+
+    @objc private func refreshHoldings() {
+        guard !cliPython.isEmpty, !cliWorkdir.isEmpty else {
+            showMessage("无法刷新持仓行情",
+                        "菜单栏 App 版本过旧：请重新运行 tea menubar install", warning: true)
+            return
+        }
+        if recording { return }
+        runTeaCommand(["-m", "tea", "pos", "--refresh"],
+                      successTitle: "持仓行情已刷新",
+                      failureTitle: "刷新持仓行情失败")
+    }
+
+    private func runTeaCommand(_ args: [String], successTitle: String,
+                               failureTitle: String = "操作失败") {
         let python = cliPython
         let workdir = cliWorkdir
         let home = teaHome
         let config = teaConfig
+        recording = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: python)
@@ -623,17 +1028,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 proc.waitUntilExit()
                 failed = proc.terminationStatus != 0
             } catch {
-                output = "启动记录命令失败：\(error)"
+                output = "启动命令失败：\(error)"
                 failed = true
             }
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.recording = false
                 let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.showMessage(failed ? "记录失败" : "已记录买入 \(title)",
+                self.showMessage(failed ? failureTitle : successTitle,
                                  text.isEmpty ? "命令没有输出。" : text,
                                  warning: failed)
                 self.reloadFeed()
+                self.reloadHoldings()
                 self.updateTitle()
             }
         }
@@ -698,6 +1104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func refresh() {
         reloadFeed()
+        reloadHoldings()
         updateTitle()
     }
 

@@ -20,7 +20,7 @@ from typing import Optional
 from tea import __version__
 from tea.config.config_store import Config, load_config
 from tea.core import paths
-from tea.portfolio import alert_feed
+from tea.portfolio import alert_feed, holdings, portfolio
 
 LABEL = "com.tea.alertbar"
 APP_NAME = "TEAAlerts"
@@ -80,6 +80,8 @@ def render_agent(cfg: Config) -> dict:
         "Label": LABEL,
         "ProgramArguments": [
             str(binary_path()), "--feed", alert_feed.feed_path(cfg),
+            "--capital", portfolio.state_path(cfg),
+            "--holdings", holdings.snapshot_path(cfg),
             "--python", sys.executable,
             "--workdir", workdir(),
             "--tea-home", str(paths.data_dir()),
@@ -199,7 +201,10 @@ def install(cfg: Config, io) -> int:
     io.say(f"  ✓ 菜单栏 App：{app}")
     io.say(f"  ✓ 登录自动启动：{plist}")
     io.say(f"  提醒数据：{alert_feed.feed_path(cfg)}")
+    io.say(f"  持仓账本：{portfolio.state_path(cfg)}")
+    io.say(f"  持仓行情快照：{holdings.snapshot_path(cfg)}")
     io.say("  验证：tea alert-feed --test　或 --test-buy（菜单栏出现红色计数即生效）")
+    io.say("  持仓面板：菜单顶部「持仓」，可记录加仓/减仓/清仓，或刷新持仓行情")
     io.say("  已读：菜单里点「标记已读」，或 tea alert-feed --ack-all")
     return 0
 
@@ -241,13 +246,19 @@ def status(cfg: Config, io) -> int:
         io.say("  ! 源码比 App 新，需重装：tea menubar install")
     args = _agent_args()
     quick_ready = "--python" in args and "--workdir" in args
+    holdings_ready = "--capital" in args and "--holdings" in args
+    snap = holdings.load_snapshot(cfg)
+    snap_items = snap.get("items") or []
     io.say(f"  快捷记录买入：{'已配置' if quick_ready else '需重装（tea menubar install）'}")
+    io.say(f"  持仓面板：{'已配置' if holdings_ready else '需重装（tea menubar install）'}"
+           f"　快照 {len(snap_items)} 只 · {snap.get('updated_at') or '未生成'}")
     io.say(f"  swiftc：{find_swiftc() or '缺失（xcode-select --install）'}")
     io.say(f"  LaunchAgent：{'已加载' if _agent_loaded() else '未加载'}　{plist}")
     io.say(f"  待读提醒：{len(items)} 条（卖点 {sells} / 预警 {warns} / 买点 {buys}）"
            f"　最后扫描 {feed.get('scan_at') or '—'}")
     io.say(f"  今日已读：{len(history)} 条（菜单「历史记录」可回看）")
     io.say(f"  数据：{alert_feed.feed_path(cfg)}")
+    io.say(f"  持仓快照：{holdings.snapshot_path(cfg)}")
     return 0
 
 

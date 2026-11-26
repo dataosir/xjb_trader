@@ -28,7 +28,9 @@ from tea.core import logger as logger_mod, notify, utils
 from tea.core.timing import Timing
 from tea.data import Market
 from tea.phases import IO, Session, phase1, phase2, phase3, phase4, results
-from tea.portfolio import accumulator, alert_feed, plan as plan_mod, portfolio, position_alert, trades as trades_mod, watch_pool
+from tea.portfolio import (accumulator, alert_feed, holdings, plan as plan_mod,
+                           portfolio, position_alert, trades as trades_mod,
+                           watch_pool)
 from tea.reporting import report as report_mod, seed_trace, weekly
 from tea.screening import gates, screener as screener_mod, seed_report
 
@@ -948,8 +950,12 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
 
     active = watch_pool.active_items(cfg)
     positions_enabled = bool(cfg.get("alert.position_exit_enabled", True))
-    held = portfolio.positions(cfg) if positions_enabled else []
+    held = portfolio.positions(cfg)
     if not active and not held:
+        try:
+            holdings.save_snapshot({"positions": [], "scanned": 0}, cfg)
+        except Exception as exc:
+            log.error("tea.alert holdings snapshot clear failed: %s", exc)
         try:
             today_feed = alert_feed.load_feed(cfg)
             stale = (str(today_feed.get("date") or "") == today
@@ -994,43 +1000,51 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
             continue
         watch_to_send.append(cand)
 
-    pos_scan: Dict[str, Any] = {"scanned": 0, "candidates": [], "errors": [],
-                                "missing_levels": [], "data_warnings": []}
+    pos_scan: Dict[str, Any] = {"scanned": 0, "positions": [], "candidates": [],
+                                "errors": [], "missing_levels": [], "data_warnings": []}
     pos_to_send: List[dict] = []
     if held:
         pos_scan = position_alert.scan_alerts(mk, cfg)
         if pos_scan.get("missing_levels"):
             log.debug("tea.alert positions missing stop/target n=%d",
                       len(pos_scan["missing_levels"]))
-        warnings = pos_scan.get("data_warnings") or []
-        if warnings and not position_alert.data_warning_sent(today, cfg):
-            position_alert.mark_data_warning_sent(
-                today, cfg, meta={"items": warnings[:12]})
-            out["position_data_warnings"] = warnings
-            codes = "、".join(str(w.get("code")) for w in warnings[:12])
-            log.warning("tea.alert positions missing actual levels n=%d codes=%s",
-                        len(warnings), codes)
-            io.say(f"  ⚠ 持仓数据不完整：{len(warnings)} 只缺实际止损/止盈"
-                   f"（{codes}），当前按兜底值提醒；请用 tea pos-add --sl/--tp 补录")
-        for cand in pos_scan.get("candidates") or []:
-            code = cand.get("code")
-            pos_condition = cand.get("condition")
-            # 距止损预警带只进菜单栏 feed，不发邮件、不占用卖点去重。
-            if pos_condition == position_alert.CONDITION_NEAR_STOP:
-                continue
-            if dedupe and not position_alert.should_alert(
-                    today, code, pos_condition, cfg,
-                    fallback=bool(cand.get("stop_fallback"))):
-                out["skipped_positions"].append({"code": code, "condition": pos_condition})
-                log.info("tea.alert position cooldown %s condition=%s fallback=%s",
-                         code, pos_condition, bool(cand.get("stop_fallback")))
-                continue
-            pos_to_send.append(cand)
+        if positions_enabled:
+            warnings = pos_scan.get("data_warnings") or []
+            if warnings and not position_alert.data_warning_sent(today, cfg):
+                position_alert.mark_data_warning_sent(
+                    today, cfg, meta={"items": warnings[:12]})
+                out["position_data_warnings"] = warnings
+                codes = "、".join(str(w.get("code")) for w in warnings[:12])
+                log.warning("tea.alert positions missing actual levels n=%d codes=%s",
+                            len(warnings), codes)
+                io.say(f"  ⚠ 持仓数据不完整：{len(warnings)} 只缺实际止损/止盈"
+                       f"（{codes}），当前按兜底值提醒；请用 tea pos-add --sl/--tp 补录")
+            for cand in pos_scan.get("candidates") or []:
+                code = cand.get("code")
+                pos_condition = cand.get("condition")
+                # 距止损预警带只进菜单栏 feed，不发邮件、不占用卖点去重。
+                if pos_condition == position_alert.CONDITION_NEAR_STOP:
+                    continue
+                if dedupe and not position_alert.should_alert(
+                        today, code, pos_condition, cfg,
+                        fallback=bool(cand.get("stop_fallback"))):
+                    out["skipped_positions"].append({"code": code, "condition": pos_condition})
+                    log.info("tea.alert position cooldown %s condition=%s fallback=%s",
+                             code, pos_condition, bool(cand.get("stop_fallback")))
+                    continue
+                pos_to_send.append(cand)
+        else:
+            log.info("tea.alert position exit alerts disabled; snapshot only")
+    try:
+        snap = holdings.save_snapshot(pos_scan, cfg)
+        out["holdings_items"] = len(snap.get("items") or [])
+    except Exception as exc:
+        log.error("tea.alert holdings snapshot write failed: %s", exc)
 
     # 菜单栏盘中提醒：买卖一次合并落盘，与发信成败无关。邮件漏收/弹窗被忽略时，
     # 菜单栏仍能回看；买点开关只影响 feed，不影响观察池扫描与发信。
     include_buy = bool(cfg.get("alert.feed_include_buy", True))
-    feed_sell = pos_scan.get("candidates") or []
+    feed_sell = (pos_scan.get("candidates") or []) if positions_enabled else []
     feed_buy = (scan.get("candidates") or []) if (active and include_buy) else []
     try:
         feed = alert_feed.update(
@@ -1252,20 +1266,44 @@ def confirm_position(code: str, price: Optional[float] = None, cfg: Optional[Con
 def close_trade(code: str, price: Optional[float] = None, reason: str = "手动平仓",
                 cfg: Optional[Config] = None, market: Optional[Market] = None,
                 io: Optional[IO] = None, shares: Optional[int] = None) -> Optional[dict]:
-    """平仓 → 写流水 → 回收资金 → 记入当日累积。"""
+    """卖出登记 → 写流水 → 回收资金；部分卖出保留剩余持仓与卖点提醒。"""
     cfg = cfg or load_config()
     io = io or IO()
     if price is None:
         price = ((market or Market(cfg)).get_quote(code) or {}).get("price")
-    rec = trades_mod.close_position(code, float(price), reason, cfg, shares)
+    if price is None:
+        io.say(f"  ✗ 取不到 {utils.norm_code(code)} 成交价，请用 --price 指定")
+        return None
+    try:
+        rec = trades_mod.close_position(code, float(price), reason, cfg, shares)
+    except (TypeError, ValueError) as exc:
+        io.say(f"  ✗ {exc}")
+        return None
     if not rec:
         io.say(f"  未找到持仓 {utils.norm_code(code)}")
         return None
-    io.say(f"  ✓ 已平仓 {rec.get('code')} {rec.get('name')}：{rec.get('result')}　"
+    remaining = int(rec.get("remaining_shares") or 0)
+    action = "已减仓" if remaining > 0 else "已清仓"
+    io.say(f"  ✓ {action} {rec.get('code')} {rec.get('name')}：本次 "
+           f"{rec.get('shares')} 股 @ {utils.num(rec.get('exit'))}　"
            f"盈亏 {utils.money(rec.get('pnl'))}（{utils.pct(rec.get('pnl_pct'))}，"
            f"R {utils.num(rec.get('r_multiple'))}）")
     accumulator.record_trade(rec, "close", cfg)
-    pricetrack.mark_sold(code, cfg)
+    if remaining > 0:
+        io.say(f"    剩余 {remaining} 股 @ 均价 {utils.num(rec.get('entry'))}，"
+               f"卖点提醒继续保留")
+    else:
+        pricetrack.mark_sold(code, cfg)
+        feed = alert_feed.load_feed(cfg)
+        today = utils.today_str()
+        sell_keys = [str(r.get("key")) for r in feed.get("items") or []
+                     if r.get("date") == today
+                     and utils.norm_code(r.get("code") or "") == utils.norm_code(code)
+                     and r.get("kind") == alert_feed.KIND_SELL
+                     and r.get("key")]
+        if sell_keys:
+            acked = alert_feed.ack(cfg, keys=sell_keys)
+            io.say(f"    已清今日卖点提醒 {acked.get('acked', 0)} 条")
     cl = trades_mod.consec_losses(cfg)
     limit = int(cfg.s("consec_loss_limit", 2))
     if cl >= limit:

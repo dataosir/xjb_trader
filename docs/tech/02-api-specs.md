@@ -28,7 +28,7 @@
 | `plan-check` | `plan` 复核 | 变动则整单作废 |
 | `run` / `eval` | gates → phases Phase1–4；`eval` 不落仓 | `run` 可登记灰度仓 |
 | `review` | followthrough 回填 + **signal_outcomes 回填/校准看板** + watch 复核 + 缺口/影子看板 | 写 seed_records / signal_outcomes / 报告 |
-| `watch-alert` | `watch_pool.scan_alerts`（买点）+ `position_alert.scan_alerts`（持仓卖点）→ `alert_feed.update` → `notify.send_alert`（email/macos/bark）；launchd 每分钟 | 写 `alert_feed.json` / `alert_history.json` 按日快照 / 提醒去重 state；**不发计划、不下单、不平仓** |
+| `watch-alert` | `watch_pool.scan_alerts`（买点）+ `position_alert.scan_alerts`（持仓卖点）→ `holdings.save_snapshot` → `alert_feed.update` → `notify.send_alert`（email/macos/bark）；launchd 每分钟 | 写 `alert_feed.json` / `alert_history.json` 按日快照 / `holdings_snapshot.json` / 提醒去重 state；**不发计划、不下单、不平仓** |
 | `weekly-email` | `weekly.send_email_report` → `notify.send_email`；launchd 周五 17:00；精简摘要含本周买卖点提醒与质量确认分档 | 写 `WEEKLY_*.md` + `weekly_email_state.json`；**不发计划、不下单** |
 | `ops-summary` | `ops_summary.sync_launchd_stderr` + `send_daily_summary`；`scheduled_review` 后自动；含「今日盘中提醒」「今日质量确认」与本周分档表现 | 写 `ops_summary_state.json` + `launchd_stderr_state.json`；stderr→`error.log`；**不发计划、不下单** |
 | `launchd list` / `render-plist` / `doctor` | `tea/config/schedules.py` + `launchd_doctor.py` | 按 `scheduler.*` 生成 plist；`doctor` 对比已安装 plist 与当前 `TEA_HOME`/Python（含 stderr 同步） |
@@ -110,12 +110,28 @@
 - `position_alert.exit_levels(pos, cfg)` → `{stop, stop_basis, target, target_basis, stop_fallback, missing_stop, missing_target}`  
   - 优先读持仓 `stop` / `target`；缺失按 `sl_pct` / `tp_pct` 由成本反推（tick 取整）  
   - 止损仍缺失且 `alert.position_fallback_stop=true` → `position.fallback_sl_pct`（默认 3%）兜底，正文标注「默认止损」，并置 `stop_fallback=true`  
-- `position_alert.scan_alerts(market, cfg)` → `{scanned, candidates, errors, missing_levels, data_warnings, at}`；候选项含 `condition`（`stop_loss` / `take_profit`）与 `body`  
+- `position_alert.scan_alerts(market, cfg)` → `{scanned, positions, candidates, errors, missing_levels, data_warnings, at}`；候选项含 `condition`（`stop_loss` / `take_profit` / `stop_near`）与 `body`
+  - `positions` 返回**全部持仓**（含未触发），供菜单持仓面板；`candidates` 只含触发项
+  - 缺止损/止盈也继续取行情；取数失败写 `quote_error` 并计入 `errors`，不中断整轮扫描
   - 同一根行情同时越线按**止损优先**（与 `followthrough._simulate_exit` 保守口径一致）  
   - 只读 `capital_state.json`；不写仓、不下单  
 - `position_alert.state_path/load_state/is_alert_sent/mark_alert_sent` — `position_alert_state.json` 按 `date|code|condition` 去重（止损/止盈独立）；`data_warning_sent/mark_data_warning_sent` 控制缺级持仓每日一次警告  
   - `should_alert(..., fallback=True)` 对兜底止损只允许每天一次，不参与 30 分钟复提醒
 - `position_alert.format_alert_body(cand)` — 成本/现价/浮盈亏/R/止损止盈及来源/建仓日/持有天数；提示「请手动 `tea close`，不自动卖出」  
+
+**持仓快照与部分平仓（F09/F19）**
+
+- `holdings.build(market=None, cfg=None)` — 调 `position_alert.scan_alerts()`，写 `holdings_snapshot.json` 并返回快照
+- `holdings.save_snapshot(pos_scan, cfg)` / `holdings.load_snapshot(cfg)` / `holdings.snapshot_path(cfg)`
+  - 快照只做行情缓存；字段见 `tech/03-db-schema.md` §3.2；空持仓写空 `items`
+- `holdings.format_brief(snapshot, cfg)` — `tea pos --refresh` 的一行一只摘要
+- `trades.close_position(code, exit_price, shares=None, reason=...)`
+  - `shares=None` 全卖；`shares<=0` 或超持仓抛 `ValueError`，不写流水
+  - 部分卖出：买入费按 `qty / 原股数` 分摊，剩余持仓保留 `entry/id/opened_at/stage` 与 3/7 不变式
+  - 只有剩余为 0 才删除持仓；流水含 `partial` / `remaining_shares`
+- `runner.watch_alert()` — 即使 `alert.position_exit_enabled=false` 也扫描持仓更新快照，仅不生成卖点 feed/邮件
+- `runner.close_trade()` — 部分减仓保留卖点；清仓才 `pricetrack.mark_sold()` 并标记当天卖点已读
+- CLI：`tea pos --refresh`（刷新快照）、`tea close CODE [--shares N] [--price P] [--reason TEXT]`
 
 **编排与通道**
 

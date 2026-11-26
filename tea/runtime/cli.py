@@ -39,7 +39,8 @@ from tea.core import logger as logger_mod, utils
 from tea.core.timing import Timing
 from tea.data import Market
 from tea.phases import IO
-from tea.portfolio import accumulator, alert_feed, plan as plan_mod, portfolio, trades as trades_mod, watch_pool
+from tea.portfolio import (accumulator, alert_feed, holdings, plan as plan_mod,
+                           portfolio, trades as trades_mod, watch_pool)
 from tea.reporting import seed_trace
 from tea.screening import gates, preflight, seed_report
 from . import runner
@@ -333,6 +334,10 @@ def cmd_watch(args, cfg: Config) -> int:
 
 def cmd_pos(args, cfg: Config) -> int:
     io = _io()
+    if getattr(args, "refresh", False):
+        snap = holdings.build(cfg=cfg)
+        io.say(holdings.format_brief(snap, cfg))
+        return 0
     runner.holdings_review(cfg=cfg, io=io)
     io.say(f"  总资金 {utils.money(portfolio.get_capital(cfg))}"
            f"　可用 {utils.money(portfolio.available_cash(cfg))}")
@@ -398,7 +403,8 @@ def cmd_add_confirm(args, cfg: Config) -> int:
 
 
 def cmd_close(args, cfg: Config) -> int:
-    r = runner.close_trade(args.code, args.price, args.reason, cfg,
+    price = args.price if args.price is not None else getattr(args, "price_opt", None)
+    r = runner.close_trade(args.code, price, args.reason, cfg,
                            io=_io(), shares=args.shares)
     return 0 if r else 1
 
@@ -1116,6 +1122,8 @@ def build_parser() -> argparse.ArgumentParser:
     wp.set_defaults(func=cmd_watch)
 
     po = sub.add_parser("pos", help="持仓与资金（含盈亏与种子对照）")
+    po.add_argument("--refresh", action="store_true",
+                    help="只刷新菜单栏持仓行情快照（会联网取现价）")
     po.set_defaults(func=cmd_pos)
 
     pa = sub.add_parser("pos-add", help="手动录入持仓（实盘买入补登）")
@@ -1157,10 +1165,12 @@ def build_parser() -> argparse.ArgumentParser:
     ac.add_argument("price", nargs="?", type=float, help="确认价（默认取现价）")
     ac.set_defaults(func=cmd_add_confirm)
 
-    cl = sub.add_parser("close", help="平仓登记（写流水 + 回收资金）")
+    cl = sub.add_parser("close", help="平仓登记（写流水 + 回收资金；支持部分减仓）")
     cl.add_argument("code")
     cl.add_argument("price", nargs="?", type=float, help="平仓价（默认取现价）")
-    cl.add_argument("--shares", type=int, help="部分平仓股数")
+    cl.add_argument("--price", dest="price_opt", type=float,
+                    help="平仓价（与位置参数二选一，菜单栏用）")
+    cl.add_argument("--shares", type=int, help="部分减仓股数（默认全部）")
     cl.add_argument("--reason", default="手动平仓")
     cl.set_defaults(func=cmd_close)
 

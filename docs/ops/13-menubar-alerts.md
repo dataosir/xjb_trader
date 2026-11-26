@@ -12,8 +12,9 @@
 处理完点「标记已读」。持仓现价距止损在 1% 以内但尚未破线时，先以**黄色**「止损预警」提前提示，
 避免真破线才发现。
 
-App 只读 `data/alert_feed.json`，不联网、不下单、不平仓；买点条目可在菜单里**登记已成交实盘**
-（`tea buy-record`），只写账本，不触发任何委托。
+App 只读 `data/alert_feed.json` 与持仓账本/行情快照，不联网、不下单、不平仓。
+买点条目与顶部「持仓（N）」面板可在菜单里**登记已成交实盘**（`tea buy-record` / `tea close`），
+只写账本，不触发任何委托。行情快照由 `watch-alert` 或用户显式点「刷新持仓行情」更新。
 
 ---
 
@@ -40,15 +41,18 @@ tea menubar uninstall
 | LaunchAgent | `~/Library/LaunchAgents/com.tea.alertbar.plist` |
 | 提醒数据 | `data/alert_feed.json`（随 `TEA_HOME` / `paths.data_dir`） |
 | 已读记录 | `data/alert_feed_ack.json` |
+| 持仓账本（权威） | `data/capital_state.json` |
+| 持仓行情快照 | `data/holdings_snapshot.json` |
 | App 日志 | `logs/tea-menubar.log` / `logs/tea-menubar.err.log` |
 
 > 需要 macOS 的 Xcode Command Line Tools（`xcode-select --install`）提供 `swiftc`。
 > 不想自启可覆盖 App 路径后手动打开：`TEA_MENUBAR_APP=...`，或直接
 > `open ~/Applications/TEAAlerts.app`。
 >
-> 升级过 App 源码（例如新增「记录买入」/「止损预警」）后必须重跑 `tea menubar install`：
-> LaunchAgent 不会重读 plist，KeepAlive 也只会拉起旧二进制。`tea menubar status`
-> 会提示「源码比 App 新，需重装」与「快捷记录买入：已配置/需重装」。
+> 升级过 App 源码（例如新增「记录买入」/「止损预警」/「持仓面板」）后必须重跑
+> `tea menubar install`：LaunchAgent 不会重读 plist，KeepAlive 也只会拉起旧二进制。
+> `tea menubar status` 会提示「源码比 App 新，需重装」与「快捷记录买入 / 持仓面板：已配置/需重装」。
+> 旧 LaunchAgent 若缺 `--capital/--holdings`，App 会按 feed 同目录回退，但建议重装以显式传参。
 
 ---
 
@@ -79,6 +83,41 @@ tea buy-record 001337 --shares 200 --price 31.75 --no-sync
 ```
 
 自检标的 `000000` 在 Python 侧拒绝写入，可用于验证菜单弹窗与子进程链路而不产生假持仓。
+
+---
+
+## 2.2 持仓面板与快捷减仓/清仓
+
+菜单顶部常驻「持仓（N）」，按 `capital_state.json` 账本 + `holdings_snapshot.json` 行情快照合并展示：
+
+- 标题：代码/名称/股数/浮盈亏；明细：成本/现价/涨跌幅、浮动盈亏、止损/止盈/距止损、
+  建仓日/持有天数/阶段。缺止损或止盈标 ⚠；无行情显示「行情待刷新」或取数错误。
+- 单只操作（全部只写账本，不产生委托）：
+  - 记录加仓（按股数/按金额）：复用 `tea buy-record`，**不传止损止盈**，保留原风控位；
+  - 记录减仓：默认一半股数（至少 1 股），`tea close CODE --shares N --price P`；
+    成功后剩余仓位与卖点提醒保留；
+  - 记录清仓：二次确认「仅登记账本，不会发出委托」，`tea close CODE --price P`；
+    成功后持仓消失、对应卖点标记已读。
+- 底部分别显示总资金/可用资金/持仓成本与快照时间；「刷新持仓行情」执行
+  `tea pos --refresh`，只有显式点击才联网。
+- 账本是权威：菜单里的股数/成本以账本为准，快照过期只影响现价与浮盈亏展示。
+  App 每 10 秒刷新 feed 与账本；**行情快照不会自动联网**，需要新价时点刷新或等盘中
+  `watch-alert` 扫描（默认每分钟）。
+
+等价的 CLI：
+
+```bash
+# 只刷新菜单持仓面板的行情快照（不写提醒/不发邮件）
+tea pos --refresh
+
+# 部分减仓：剩余仓位保留，卖点提醒不清
+tea close 001337 --shares 100 --price 33.20 --reason 菜单减仓
+
+# 清仓：删除持仓、标记 pricetrack sold、清当天卖点
+tea close 001337 --price 33.20 --reason 菜单清仓
+```
+
+> 菜单不校验整手/T+1，减仓股数只需 `0 < N <= 当前持仓`；实际成交以券商为准。
 
 ---
 
@@ -151,6 +190,12 @@ tea alert-feed --ack-all
 | 买点里没有「记录买入」 | App 比源码旧或 LaunchAgent 缺 `--python/--workdir`；`tea menubar status` 看「快捷记录买入」，重跑 `tea menubar install` |
 | 记录买入弹窗报「版本过旧」 | 同上：LaunchAgent ProgramArguments 缺参数，重装即可 |
 | 记录后持仓/提醒没变 | 看弹窗结果与 `logs/tea-menubar.err.log`；确认菜单与 CLI 同一 `TEA_HOME`；`tea pos` 核对 |
+| 顶部没有「持仓（N）」 | 旧 App：重跑 `tea menubar install`；`tea menubar status` 看「持仓面板：已配置/需重装」；确认 `capital_state.json` 有持仓 |
+| 持仓现价一直不更新 | 菜单不自带行情；点「刷新持仓行情」或等盘中 `watch-alert`；看 `holdings_snapshot.json` 的 `updated_at` |
+| 刷新持仓报行情失败 | 多为数据源瞬时失败；菜单保留上次快照并显示错误，稍后再点刷新；不影响账本 |
+| 减仓提示「超过持仓」 | 输入股数大于账本持仓；先用 `tea pos` 核对，成交已发生但账本未补登时先改账本再减 |
+| 清仓后卖点提醒还在 | 当天卖点按 key 已读；若条件仍满足但属新一波，下轮可能重新出现；先确认 `capital_state.json` 已无该持仓 |
+| 旧 App 记录了持仓但面板股数不变 | 旧 App 未传 `--capital/--holdings`；重装并确认 `plutil -p ~/Library/LaunchAgents/com.tea.alertbar.plist` 含这两个参数 |
 | 已读后 CLI 仍显示 | 确认 CLI 与 App 用同一 `TEA_HOME`；`tea menubar status` 与 `tea alert-feed` 应一致 |
 | 止损已读一会儿又变红 | 冷却机制生效：满 `alert.position_stop_realert_min`（默认 30 分钟）仍低于止损线即恢复；不需要可设 0 |
 | 接近止损但没有黄色预警 | 确认 `alert.position_near_stop_enabled=true` 且 `pct>0`；预警只在**未破线**时出现，已破线直接是红色卖点 |

@@ -73,6 +73,8 @@ DEFAULTS: Dict[str, Any] = {
         # 菜单栏盘中提醒：买卖扫描结果 + 已读集合（F19，macOS 菜单栏 App 读取）
         "alert_feed_file": "alert_feed.json",
         "alert_feed_ack_file": "alert_feed_ack.json",
+        # 菜单栏持仓面板的行情缓存（账本仍以 capital_state.json 为准）
+        "holdings_snapshot_file": "holdings_snapshot.json",
         # 按日快照，供日报/周报/种子报告引用（菜单栏历史仍只看当天 feed）
         "alert_history_file": "alert_history.json",
         # 信号结果账本：提醒/淘汰/扫描候选的 T+1/T+3/T+5 反事实结果（F20）

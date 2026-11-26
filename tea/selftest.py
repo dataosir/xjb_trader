@@ -5123,8 +5123,11 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         check_watch_track_prune(t, c)
         from tea.tests.checks.alert_feed import check_alert_feed
         check_alert_feed(t, c)
-        from tea.tests.checks.portfolio import check_buy_record
+        from tea.tests.checks.portfolio import check_buy_record, check_partial_close
         check_buy_record(t, c)
+        check_partial_close(t, c)
+        from tea.tests.checks.holdings import check_holdings
+        check_holdings(t, c)
         from tea.tests.checks.outcomes import check_calibration, check_signal_outcomes
         check_signal_outcomes(t, c)
         check_calibration(t, c)
