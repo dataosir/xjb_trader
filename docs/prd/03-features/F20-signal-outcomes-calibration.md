@@ -31,6 +31,10 @@ F20 把三类信号补成可回填的结果账本，并提供一个只读的校�
     `watch_timeout` / `watch_invalid` / `watch_veto` / `watch_bought` / `watch_other`
   - 主 `scan_details_YYYY-MM-DD.json` 的候选，按当日 `buyable` / `watch` / `near_miss` /
     其余分为 `scan_buyable` / `scan_watch` / `scan_near_miss` / `scan_rejected`
+  - `seed_trace.jsonl` 落选抽样：第2步涨幅窗边界（`scan_reject_window`）、第3步硬否决
+    （`scan_reject_veto`）、第4步近失补充（`scan_reject_nearmiss`）。按
+    `sha1(condition|date|code)` 稳定哈希抽样，与当天候选数无关、重复运行结果一致；
+    按 `(date, code)` 去重，并跳过 `scan_details` 已覆盖的标的与板块代码
   - **不读取** `scan_details_*_winrate_*.json` 胜率旁路，避免同票重复入账
   - 信号 ID：`source|date|code|condition`，同一信号重复同步幂等
 - 回填（`update`）：
@@ -46,7 +50,9 @@ F20 把三类信号补成可回填的结果账本，并提供一个只读的校�
   - 单调性检查（共振有效分升序、板块排名降序），只告警不调参
   - 概率校准：预测 `winrate_t3_prob` vs 实际 T+3>0，Brier 分数、分箱与按模式拆分
   - 硬闸反事实：被 `winrate_gate` 挡下样本的 T+3 上涨比例与原因分布
-  - 止损/止盈宽度粗估：仅用已落盘的 T+3 低/高点与收盘，明确标注「未复现日内先后」
+  - 止损/止盈宽度粗估：只用 T+3 低/高点与收盘，并统一到**记录日收盘**口径
+    （优先 `lowc_t3`/`highc_t3`，旧样本按 `base_entry/base_close` 换算），明确标注
+    「未复现日内先后」
   - 数据健康：种子可用/失效/降级、信号账本回填进度、平仓流水、持仓缺失风控位
 - 接入：
   - `close_review` 末尾自动增量回填并打印账本摘要 + 紧凑校准看板
@@ -73,7 +79,7 @@ F20 把三类信号补成可回填的结果账本，并提供一个只读的校�
 ```
 review / tea outcomes --update
     ↓
-extract：alert_history + watch_pool.removed + scan_details（主文件）
+extract：alert_history + watch_pool.removed + scan_details（主文件）+ seed_trace 落选抽样
     ↓
 增量合并到 data/signal_outcomes.json（ID 幂等）
     ↓
@@ -98,6 +104,10 @@ CLI / review / weekly 只读展示（不自动改任何门槛）
 7. 默认 `weekly` / `review` 只读账本，不触发额外行情；只有 `--update` 或 review 的
    自动回填会访问行情源。
 8. 持仓缺失风控位时，系统仍按兜底值提醒，但会持续提示补录；不得用兜底价反推真实止损。
+9. 落选抽样只补 `scan_details` 覆盖不到的淘汰桶；抽样率调整会改变未来入选集合，
+   已入账记录不回溯删除，因此「同一标的忽有忽无」不会发生（哈希稳定）。
+10. 种子样本的止损/高低点按**实际选票价**（`base_entry`）回填，收益按**记录日收盘**
+    （`base_close`）回填；跨模块对账必须用收盘口径的 `lowc_*/highc_*/exitc_*`。
 
 ## 5. 关键配置键
 
@@ -107,6 +117,10 @@ CLI / review / weekly 只读展示（不自动改任何门槛）
 | `outcomes.keep_days` | `180` | 信号保留天数（过期且已回填才清理） |
 | `outcomes.max_fetch_per_run` | `120` | 每轮回填最多抓多少条 |
 | `outcomes.kline_limit` | `160` | 单只股票回填请求的日 K 根数 |
+| `outcomes.sample_rejects.enabled` | `true` | 是否从 `seed_trace` 抽样落选标的入账 |
+| `outcomes.sample_rejects.window_rate` | `0.25` | 涨幅窗边界抽样率（去重后约 9 条/天） |
+| `outcomes.sample_rejects.veto_rate` | `1.0` | 第3步硬否决抽样率（量小，默认全量） |
+| `outcomes.sample_rejects.nearmiss_rate` | `1.0` | 第4步近失补充抽样率（与 scan_details 去重） |
 | `market.index_secid` | `1.000001` | 相对收益基准（默认上证） |
 | `followthrough.min_samples` | `20` | 分桶显示/单调性判断的最小样本 |
 | `alert.position_fallback_stop` | `true` | 缺止损时是否用默认止损兜底 |
@@ -132,6 +146,8 @@ CLI / review / weekly 只读展示（不自动改任何门槛）
 - [x] 账本摘要含 T+3 胜率、95% CI、相对指数与反事实说明
 - [x] 校准看板含分桶 CI、单调性、Brier、硬闸反事实、宽度粗估与数据健康
 - [x] 样本不足显式标注，不自动改门槛
+- [x] T+3 回填 <10 条只显示样本数，不显示胜率
+- [x] 落选抽样稳定可复现，并按 `(date, code)` 去重、跳过板块代码与 scan_details 已覆盖标的
 - [x] `close_review` 自动回填并打印摘要；`weekly` 自动带看板段
 - [x] `pos` 与盘中扫描提示缺失止损/止盈；兜底止损每天最多一次
 - [x] `tea selftest` 全量通过

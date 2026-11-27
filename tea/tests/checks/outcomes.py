@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Dict, List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
 from tea.analysis import calibration, signal_outcomes
 from tea.core import utils
@@ -54,8 +54,9 @@ def check_signal_outcomes(t: Suite, cfg: Config) -> None:
     scan_path = os.path.join(cfg.data_dir(), f"scan_details_{SIGNAL_DAY}.json")
     sidecar_path = os.path.join(
         cfg.data_dir(), f"scan_details_{SIGNAL_DAY}_winrate_61110_143000.json")
+    trace_path = cfg.data_file("seed_trace_jsonl")
     backup = {p: _save_text(p) for p in (alert_path, pool_path, outcome_path,
-                                         scan_path, sidecar_path)}
+                                         scan_path, sidecar_path, trace_path)}
     try:
         utils.write_json(alert_path, {"days": {SIGNAL_DAY: {"items": [
             {"code": "600001", "name": "真实买点", "kind": "buy",
@@ -91,6 +92,27 @@ def check_signal_outcomes(t: Suite, cfg: Config) -> None:
         })
         if os.path.exists(outcome_path):
             os.remove(outcome_path)
+        if os.path.exists(trace_path):
+            os.remove(trace_path)
+        for row in (
+            {"date": SIGNAL_DAY, "step": "第2步-三档涨幅窗筛选", "code": "600011",
+             "name": "窗口边界", "reason": "涨幅不在窗口", "detail": "5.1% 不在 5.5~7.5"},
+            {"date": SIGNAL_DAY, "step": "第3步-VETO过滤", "code": "600012",
+             "name": "硬否决", "reason": "硬否决", "detail": "VETO-流动性"},
+            {"date": SIGNAL_DAY, "step": "第4步-预审", "code": "600013",
+             "name": "近失补充", "reason": "近失（只复盘）", "detail": "共振 3/6"},
+            {"date": SIGNAL_DAY, "step": "第4步-预审", "code": "600006",
+             "name": "已在扫描入账", "reason": "近失（只复盘）", "detail": "重复"},
+            {"date": SIGNAL_DAY, "step": "第1步-板块综合排序", "code": "BK1620",
+             "name": "钴", "reason": "板块硬门槛不足", "detail": ""},
+            {"date": "2020-01-01", "step": "第3步-VETO过滤", "code": "600014",
+             "name": "过期", "reason": "硬否决", "detail": ""},
+        ):
+            utils.append_jsonl(trace_path, row)
+        # 抽样率调到 100%，让稳定哈希抽样在自测里可复现
+        cfg.set("outcomes.sample_rejects.window_rate", 1.0)
+        cfg.set("outcomes.sample_rejects.veto_rate", 1.0)
+        cfg.set("outcomes.sample_rejects.nearmiss_rate", 1.0)
 
         x = signal_outcomes.extract(cfg)
         t.ok("提醒信号入账", "alert|%s|600001|pullback_ready" % SIGNAL_DAY in x)
@@ -103,9 +125,19 @@ def check_signal_outcomes(t: Suite, cfg: Config) -> None:
                                 ("600006", "scan_near_miss"),
                                 ("600007", "scan_rejected"))))
         t.ok("胜率旁路 scan_details 不重复入账", all("600099" not in k for k in x))
+        t.ok("窗口边界落选抽样入账",
+             "scan|%s|600011|scan_reject_window" % SIGNAL_DAY in x)
+        t.ok("VETO 硬否决抽样入账",
+             "scan|%s|600012|scan_reject_veto" % SIGNAL_DAY in x)
+        t.ok("近失补充抽样入账",
+             "scan|%s|600013|scan_reject_nearmiss" % SIGNAL_DAY in x)
+        t.ok("scan_details 已覆盖的标的不重复抽样",
+             "scan|%s|600006|scan_reject_nearmiss" % SIGNAL_DAY not in x)
+        t.ok("板块代码不入选", all("BK1620" not in k for k in x))
+        t.ok("过期 trace 不入选", all("600014" not in k for k in x))
 
         res = signal_outcomes.update(market=_FakeMarket(), cfg=cfg)
-        t.ok("首次回填新增信号", res.get("added", 0) >= 7)
+        t.ok("首次回填新增信号", res.get("added", 0) >= 10)
         items = signal_outcomes.load(cfg)["items"]
         alert_rec = items[f"alert|{SIGNAL_DAY}|600001|pullback_ready"]
         t.eq("T+3 按信号日收盘起算", alert_rec.get("t3"), 5.0)
@@ -120,15 +152,22 @@ def check_signal_outcomes(t: Suite, cfg: Config) -> None:
         t.eq("观察池反事实也回填", watch_rec.get("t3"), 5.0)
         scan_rec = items[f"scan|{SIGNAL_DAY}|600006|scan_near_miss"]
         t.eq("近失反事实也回填", scan_rec.get("t3"), 5.0)
+        sampled = items[f"scan|{SIGNAL_DAY}|600011|scan_reject_window"]
+        t.eq("抽样落选也回填", sampled.get("t3"), 5.0)
 
         again = signal_outcomes.update(market=_FakeMarket(), cfg=cfg)
         t.eq("二次同步不重复新增", again.get("added"), 0)
 
         st = signal_outcomes.summary(cfg, since=SIGNAL_DAY, until=SIGNAL_DAY)
-        t.eq("账本按日期汇总", st.get("total"), 7)
-        t.eq("T+3 全部回填", st.get("matured"), 7)
+        t.eq("账本按日期汇总", st.get("total"), 10)
+        t.eq("T+3 全部回填", st.get("matured"), 10)
         t.ok("汇总含反事实说明", "反事实" in signal_outcomes.format_summary(st, cfg))
+        t.ok("小样本不显示胜率",
+             "样本不足" in signal_outcomes.format_summary(st, cfg))
     finally:
+        cfg.set("outcomes.sample_rejects.window_rate", 0.25)
+        cfg.set("outcomes.sample_rejects.veto_rate", 1.0)
+        cfg.set("outcomes.sample_rejects.nearmiss_rate", 1.0)
         for path, text in backup.items():
             _restore_text(path, text)
 
@@ -146,17 +185,20 @@ def check_calibration(t: Suite, cfg: Config) -> None:
              "winrate_t3_prob": 0.35, "chg_t3": 2.0, "winrate_score": 4,
              "sector_rank": 2, "stage": "突破", "track": "观察轨",
              "chg_pct": 4.0, "low_t3": -2.0, "high_t3": 5.0,
+             "base_close": 10.0, "base_entry": 9.6,
              "scoring_dims": [{"name": "板块强度", "score": 1}]},
             {"date": "2026-10-02", "code": "600802", "name": "B",
              "winrate_t3_prob": 0.42, "chg_t3": -1.0, "winrate_score": 5,
              "sector_rank": 4, "stage": "过热", "track": "观察轨",
              "chg_pct": 6.0, "low_t3": -5.0, "high_t3": 3.0,
+             "base_close": 10.0, "base_entry": 9.4,
              "winrate_gate": "过热阶段 → 降级观察",
              "scoring_dims": [{"name": "板块强度", "score": 1}]},
             {"date": "2026-10-03", "code": "600803", "name": "C",
              "winrate_t3_prob": 0.58, "chg_t3": 4.0, "winrate_score": 6,
              "sector_rank": 1, "stage": "萌芽", "track": "启动待定轨",
              "chg_pct": 3.5, "low_t3": -1.0, "high_t3": 8.0,
+             "base_close": 10.0, "base_entry": 9.7,
              "scoring_dims": [{"name": "板块强度", "score": 2}]},
         ]
         followthrough.save_records(rows, cfg, merge_disk=False)

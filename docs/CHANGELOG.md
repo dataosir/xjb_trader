@@ -4,6 +4,51 @@
 
 ## [Unreleased]
 
+### 持仓 · 菜单栏修改持仓 / 成本价 + 重启入口（2026-11-27：录错股数或成本不用再删仓重录）
+
+原先修正股数/成本只能 `pos-add` 整条覆盖，会连带清空止损止盈、9 分/身份快照并把阶段改成满仓。
+现在支持原地修正：
+
+- **账本**（`portfolio.edit_position`）：只更新 `shares/entry/cost` 并记 `last_edited_at`；
+  `stop/target/sl_pct/tp_pct/id/opened_at/opened_date/stage` 与 9 分快照保持不变；
+  灰度阶段 `full_shares = max(原计划, 新股数)`、`confirm_shares = full - shares`，
+  3/7 不变式继续成立。
+- **CLI**：`tea pos-edit CODE [--shares N] [--price P]`（至少给一个）；非法值报错且不落盘，
+  持仓不存在时明确提示。
+- **菜单栏**（`TeaAlertBar.swift`）：持仓子菜单新增「修改持仓 / 成本价…」，预填当前股数与成本价，
+  只写账本不下单。升级 App 需重跑 `tea menubar install`。
+- **重启**（`TeaAlertBar.swift`）：菜单底部新增「重启菜单栏 App」——LaunchAgent 托管时走
+  `launchctl kickstart -k gui/<uid>/com.tea.alertbar` 原地重启并保持单实例；手动运行时用相同参数
+  自拉起新实例后退出旧进程。替换二进制/重装后无需手动敲 launchctl。
+- **修复**（`TeaAlertBar.swift`）：移除状态栏按钮的多行 tooltip。该 tooltip 由系统 help tag 托管，
+  每 10 秒重设一次会被挂住并跟着鼠标在全屏移动；信息已全部在菜单内展示，删掉后悬停不再出现浮层。
+- **文档**：同步 F09/F19、菜单栏运维、持久化/API 与 project-state。
+- **自测**：1486/1486 通过；新增修改股数/成本保留风控位、灰度 3/7 不变式、非法输入拒绝断言。
+
+### 数据 · 种子双基准落盘 + 落选抽样入账（2026-11-26：让「门槛是否过紧」有样本可验）
+
+种子样本回答「选出来的票后来怎样」，但止损/最低/最高按选票价、收益按记录日收盘，
+两套基准一直混在同一个文件里且没有显式字段；同时扫描每天淘汰数百只个股，只有不足 10 条
+落选进入结果账本，无法验证硬门槛是否过滤过紧。本次把两端补上：
+
+- **双基准显式化**（`followthrough.update_results`）：落盘 `base_close`（记录日收盘）与
+  `base_entry`（实际选票价）；收益继续按 `base_close`、止损/止盈/高低点继续按
+  `base_entry`（既有口径不变），但复盘时能看到基准来源。
+- **收盘口径字段**：新增 `lowc_t*` / `highc_t*` / `exitc_t*`，与 `chg_t*` 同基准，
+  供跨模块对账；`BACKFILL_VER` 升到 3，下次 review 自动重算旧样本。
+- **校准曲线对齐**（`calibration._close_mark`）：宽度粗估优先用 `lowc/highc`，旧样本按
+  `base_entry/base_close` 换算到收盘口径；缺基准的样本不进曲线，避免两套基准混算。
+- **轨道升级保留回填列**（`record_seed`）：同日升级轨道时保留 `base_close/base_entry`
+  与全部 `low/high/exit`（含 `*c`），不再让已回填数据随标签切换消失。
+- **落选抽样入账**（`signal_outcomes._trace_rejects`）：从 `seed_trace.jsonl` 抽第2步涨幅窗
+  边界（25%，约 9 条/天）、第3步硬否决与第4步近失（量小，默认全量）。按
+  `sha1(condition|date|code)` 稳定哈希，重复运行结果一致；按 `(date, code)` 去重，
+  跳过板块代码与 `scan_details` 已覆盖标的。真实存量首轮约 600 条（约 10.5 条/交易日）。
+- **样本护栏**（`signal_outcomes._fmt_rate`）：T+3 回填 <10 条只显示样本数，<30 条只看方向。
+- **配置**：`outcomes.sample_rejects.{enabled,window_rate,veto_rate,nearmiss_rate}`。
+- **文档**：同步 F11/F20、持久化 schema。
+- **自测**：1461/1461 通过；新增双基准落盘、收盘口径换算、抽样/去重/幂等断言。
+
 ### 持仓 · 菜单栏持仓面板 + 加仓/减仓/清仓快捷登记 + 部分平仓修复（2026-11-26：账本维护不再回命令行）
 
 盘中加仓/减仓原本每次都要切回终端敲 `buy-record` / `close`，且 `close --shares` 存在

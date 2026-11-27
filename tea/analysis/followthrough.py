@@ -45,7 +45,8 @@ STATUS_LEGACY = "legacy"
 
 #: 回填算法版本。字段/口径改动时 +1：旧样本会在下一次 review 强制重算一次，
 #: 版本一致且字段齐全的样本不再每天重抓 120 根 K 线。
-BACKFILL_VER = 2
+#: v3：显式落盘 base_close/base_entry，并补收盘口径 lowc/highc/exitc，供跨模块对账。
+BACKFILL_VER = 3
 
 #: 扫描数据质量。degraded 的样本不进入胜率归因，避免「网络缺数」被当成选股结果。
 QUALITY_OK = "ok"
@@ -60,7 +61,10 @@ _HORIZON_RESULTS = (("next_chg", "result_t1"), ("chg_t2", "result_t2"),
 #: 判断「会不会被打出去」只会误判成更差，恰好是保守方向。
 _EXIT_FIELDS = ("exit_t1", "exit_t2", "exit_t3", "exit_t5",
                 "low_t1", "low_t2", "low_t3", "low_t5",
-                "high_t1", "high_t2", "high_t3", "high_t5")
+                "high_t1", "high_t2", "high_t3", "high_t5",
+                "exitc_t1", "exitc_t2", "exitc_t3", "exitc_t5",
+                "lowc_t1", "lowc_t2", "lowc_t3", "lowc_t5",
+                "highc_t1", "highc_t2", "highc_t3", "highc_t5")
 
 
 def record_status(r: dict) -> str:
@@ -353,6 +357,10 @@ def record_seed(entries: List[dict], cfg: Optional[Config] = None,
             rec["chg_t2"] = old.get("chg_t2")
             rec["chg_t3"] = old.get("chg_t3")
             rec["chg_t5"] = old.get("chg_t5")
+            # 回填列一并保留：升级只该换轨道标签，不该让已回填的止损/高低点凭空消失
+            # （缺列不会被 _needs_data 发现，只能等下一次版本升级才重算）。
+            for k in ("base_close", "base_entry") + _EXIT_FIELDS:
+                rec[k] = old.get(k)
             # 同一天只要有一次扫描数据降级，样本就保留 degraded 标记；不因后续
             # 补扫把已经污染的样本“洗白”。
             if old.get("data_quality") == QUALITY_DEGRADED:
@@ -837,11 +845,15 @@ def update_results(market: Optional[Market] = None, cfg: Optional[Config] = None
                                          else prev_date)
         if not r.get("pick_close"):
             continue
-        # 基准一律用选票价，但 T+N 仍按「记录日收盘」算：持仓涨跌从次日起计，
-        # 盘中到收盘那一段既不是我们能低成本锁定的，也不在「选出后表现」的定义里。
+        # 双基准：收益按「记录日收盘」算（选出后表现），止损/止盈/最低/最高按
+        # 「实际选票价」算（真实持仓成本）。两套数字都落盘，但基准字段显式存下来，
+        # 复盘时才不会把两套口径混着比较（``*c`` 后缀 = 收盘口径）。
         move_base = day_close or r["pick_close"]
         base = r["pick_close"]
+        r["base_close"] = round(float(move_base), 2)
+        r["base_entry"] = round(float(base), 2)
         lows, highs = [], []
+        lows_c, highs_c = [], []
         for off, field in horizons:
             if idx + off >= len(kl):
                 continue
@@ -850,8 +862,10 @@ def update_results(market: Optional[Market] = None, cfg: Optional[Config] = None
             # 把它算进止损会把「还没买就止损」的假亏损记在账上。
             if off > 0 and k.get("low") is not None:
                 lows.append(float(k["low"]))
+                lows_c.append(float(k["low"]))
             if off > 0 and k.get("high") is not None:
                 highs.append(float(k["high"]))
+                highs_c.append(float(k["high"]))
             if not k.get("close"):
                 continue
             r[field] = round((k["close"] - move_base) / move_base * 100.0, 2)
@@ -859,8 +873,15 @@ def update_results(market: Optional[Market] = None, cfg: Optional[Config] = None
                                 if lows else None)
             r[f"high_t{off}"] = (round((max(highs) - base) / base * 100.0, 2)
                                  if highs else None)
+            r[f"lowc_t{off}"] = (round((min(lows_c) - move_base) / move_base * 100.0, 2)
+                                 if lows_c else None)
+            r[f"highc_t{off}"] = (round((max(highs_c) - move_base) / move_base * 100.0, 2)
+                                  if highs_c else None)
             r[f"exit_t{off}"] = _simulate_exit(
                 kl[idx + 1:idx + off + 1], base,
+                r.get("sl_pct"), r.get("tp_pct"))
+            r[f"exitc_t{off}"] = _simulate_exit(
+                kl[idx + 1:idx + off + 1], move_base,
                 r.get("sl_pct"), r.get("tp_pct"))
         r["backfill_ver"] = BACKFILL_VER
         r.setdefault("data_status", STATUS_VALID)

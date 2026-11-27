@@ -767,6 +767,16 @@ DEFAULTS: Dict[str, Any] = {
         # 每轮最多抓多少只 K 线；launchd 盘后 review 每次只补到期样本
         "max_fetch_per_run": 120,
         "kline_limit": 160,
+        # 落选抽样：把 seed_trace 里被过滤的个股按稳定哈希抽入账本，
+        # 验证「门槛是否过滤过紧」。窗口边界按 (date, code) 去重后约 37 个/天，
+        # 25% 抽约 9 条/天；VETO/近失量小（各约 2 条/天）全量入账，
+        # 并跳过 scan_details 已覆盖的标的。
+        "sample_rejects": {
+            "enabled": True,
+            "window_rate": 0.25,
+            "veto_rate": 1.0,
+            "nearmiss_rate": 1.0,
+        },
     },
     # ---------------------------------------------------------- 影子指标实验（只记录不落闸）
     "shadow_lab": {

@@ -12,12 +12,16 @@ from __future__ import annotations
 
 import datetime as _dt
 import glob
+import hashlib
 import math
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from tea.config.config_store import Config, load_config
+from tea.core import logger as logger_mod
 from tea.core import utils
+
+_LOG = logger_mod.get_logger("outcomes")
 
 SCHEMA = 1
 SOURCE_ALERT = "alert"
@@ -49,6 +53,18 @@ _SCAN_LABELS = {
     "scan_watch": "扫描观察",
     "scan_near_miss": "扫描近失",
     "scan_rejected": "扫描落选",
+    # 以下来自 seed_trace 落选抽样：验证硬门槛是否过滤过紧，与 scan_details 去重
+    "scan_reject_window": "窗口边界落选",
+    "scan_reject_veto": "VETO 硬否决",
+    "scan_reject_nearmiss": "近失补充",
+}
+
+#: 落选抽样桶 → (配置键后缀, 默认抽样率)。稳定哈希抽样，与当天候选数量无关，
+#: 同一标的在重复运行中是否入选不变。
+_REJECT_RATES = {
+    "scan_reject_window": ("window_rate", 0.25),
+    "scan_reject_veto": ("veto_rate", 1.0),
+    "scan_reject_nearmiss": ("nearmiss_rate", 1.0),
 }
 
 
@@ -223,8 +239,88 @@ def _scan_signals(cfg: Config) -> Dict[str, dict]:
     return out
 
 
+def _stock_code(raw: Any) -> str:
+    """只认 6 位个股代码；板块代码（BK1620）等一律排除。"""
+    code = str(raw or "").strip().upper()
+    for prefix in ("SH", "SZ", "BJ"):
+        if code.startswith(prefix):
+            code = code[len(prefix):]
+            break
+    return code if len(code) == 6 and code.isdigit() else ""
+
+
+def _reject_bucket(step: str, reason: str) -> Optional[str]:
+    if step.startswith("第2步") and "涨幅" in reason:
+        return "scan_reject_window"
+    if step.startswith("第3步") and reason == "硬否决":
+        return "scan_reject_veto"
+    if step.startswith("第4步") and "近失" in reason:
+        return "scan_reject_nearmiss"
+    return None
+
+
+def _sampled(key: str, rate: float) -> bool:
+    if rate >= 1.0:
+        return True
+    if rate <= 0.0:
+        return False
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+    return int(digest, 16) < rate * 0x100000000
+
+
+def _trace_rejects(cfg: Config, taken: set) -> Dict[str, dict]:
+    """从 seed_trace.jsonl 抽样被淘汰的个股，补进反事实账本。
+
+    只补 scan_details 覆盖不到的桶：第2步涨幅窗边界、第3步 VETO 硬否决、
+    第4步近失。同一天多次扫描按 (date, code) 去重；已在 scan_details 入账的
+    (date, code) 跳过，避免同一标的被重复统计。
+    """
+    if not cfg.get("outcomes.sample_rejects.enabled", True):
+        return {}
+    path = cfg.data_file("seed_trace_jsonl")
+    if not os.path.exists(path):
+        return {}
+    keep_days = max(30, int(cfg.get("outcomes.keep_days", 180)))
+    since = (utils.now().date() - _dt.timedelta(days=keep_days)).isoformat()
+    rates = {
+        cond: float(cfg.get(f"outcomes.sample_rejects.{key}", default))
+        for cond, (key, default) in _REJECT_RATES.items()
+    }
+    out: Dict[str, dict] = {}
+    used = set()
+    for row in utils.read_jsonl(path):
+        day = str(row.get("date") or "")
+        if not day or day < since:
+            continue
+        cond = _reject_bucket(str(row.get("step") or ""), str(row.get("reason") or ""))
+        if not cond:
+            continue
+        code = _stock_code(row.get("code"))
+        if not code:
+            continue
+        pair = (day, code)
+        if pair in taken or pair in used:
+            continue
+        if not _sampled(f"{cond}|{day}|{code}", rates.get(cond, 0.0)):
+            continue
+        used.add(pair)
+        rid = _rid(SOURCE_SCAN, day, code, cond)
+        out[rid] = {
+            "id": rid, "source": SOURCE_SCAN, "kind": "scan",
+            "date": day, "code": code,
+            "name": row.get("name") or code,
+            "condition": cond,
+            "condition_label": _SCAN_LABELS.get(cond, cond),
+            "ref_price": None, "order_price": None, "sector_name": None,
+            "reason": str(row.get("reason") or ""),
+            "detail": str(row.get("detail") or "")[:200],
+            "status": STATUS_PENDING,
+        }
+    return out
+
+
 def extract(cfg: Optional[Config] = None) -> Dict[str, dict]:
-    """从 alert_history / watch_pool.removed / scan_details 提取全部信号。"""
+    """从 alert_history / watch_pool.removed / scan_details / seed_trace 提取全部信号。"""
     cfg = cfg or load_config()
     out: Dict[str, dict] = {}
     for fn in (_alert_signals, _watch_signals, _scan_signals):
@@ -232,6 +328,13 @@ def extract(cfg: Optional[Config] = None) -> Dict[str, dict]:
             out.update(fn(cfg))
         except Exception:
             continue
+    try:
+        taken = {(str(r.get("date") or ""), str(r.get("code") or ""))
+                 for r in out.values() if r.get("source") == SOURCE_SCAN}
+        out.update(_trace_rejects(cfg, taken))
+    except Exception as exc:
+        # trace 缺失/损坏不应影响提醒与观察池入账
+        _LOG.warning("落选抽样读取 seed_trace 失败: %s", exc, exc_info=True)
     return out
 
 
@@ -504,6 +607,10 @@ def summary(cfg: Optional[Config] = None, since: Optional[str] = None,
 
 
 def _fmt_rate(slot: dict) -> str:
+    n = int(slot.get("n_t3") or 0)
+    if n < 10:
+        # 10 条以下的比例全是噪声：只报样本数，不给人「胜率」的错觉
+        return f"样本不足({n})"
     if slot.get("rate_t3") is None:
         return "—"
     ci = slot.get("ci_t3") or (None, None)
@@ -539,5 +646,6 @@ def format_summary(st: Optional[dict] = None, cfg: Optional[Config] = None) -> s
             f"{('%+.1f%%' % v['avg_t3']) if v.get('avg_t3') is not None else '—'} | "
             f"{rel} | {mae}")
     lines.append("  说明：卖点与观察池淘汰是反事实——T+3 为正表示「卖早/剔早了」；"
-                 "样本 <30 条只看方向，不据此调门槛。")
+                 "T+3 回填 <10 条不显示胜率，<30 条只看方向，不据此调门槛。"
+                 "落选抽样（窗口/VETO/近失）用于验证硬门槛是否过滤过紧。")
     return "\n".join(lines)

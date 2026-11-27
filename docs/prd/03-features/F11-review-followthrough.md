@@ -27,6 +27,10 @@
 - **质量确认**：`shadow_lab_quality`（0–2）= 档位（严格档/强势跟涨档 +1）× 板块涨幅（≥4% +1）；随样本落盘，日报/周报展示受影响股票与 T+3/T+5，只用于分层观察  
 - 与 `close_review` 编排（跟涨 + 观察池 + accumulator）  
 - **信号结果账本**（F20）：review 末尾增量回填提醒/淘汰/扫描候选的 T+1/3/5，并打印只读校准看板
+- **落选反事实抽样**（F20）：从 `seed_trace` 抽涨幅窗边界 / VETO 硬否决 / 近失补充，
+  验证硬门槛是否过滤过紧；稳定哈希抽样，不影响选股
+- **双基准落盘**：收益按记录日收盘（`base_close`），止损/止盈/高低点按实际选票价
+  （`base_entry`）；同时落收盘口径 `lowc_*/highc_*/exitc_*` 供跨模块对账
 - **自动轻量回填**（默认开）：只跑 `update_results`，不替代全量 `review`
 
 **Out**
@@ -55,7 +59,12 @@
 - 同步路径：`maybe_auto_backfill(..., background=False)` 或 `auto_backfill_async: false`。  
 - 旧样本无 `shadow_tag` / `shadow_lab_*` 时，统计侧按阶段/排名/因子**重算**兼容。  
 - 影子指标当前**不参与评分、排序、可买判定或计划**；样本不足时只显示 `观察中 n/30`。  
-- 质量确认同样**不进闸**；`tier` 或 `sector_chg` 缺失时显示「未知」，不按 0 分计入分档。
+- 质量确认同样**不进闸**；`tier` 或 `sector_chg` 缺失时显示「未知」，不按 0 分计入分档。  
+- **两套基准不可混用**：`chg_t*` 与 `lowc_*/highc_*/exitc_*` 以记录日收盘为基准；
+  `low_t*/high_t*/exit_t*` 以实际选票价为基准。用种子校准止损带必须用收盘口径，
+  或显式按 `base_entry/base_close` 换算。  
+- **落选抽样只读**：抽样结果仅入账本做反事实，不参与选股、提醒或计划；调整抽样率
+  只影响新增信号，不回溯删除已入账记录。
 
 ## 5. 关键配置键
 
@@ -75,6 +84,8 @@
 | `shadow_lab.stability_max_gap` | 前后半段 T+3 胜率最大差（默认 0.20） |
 | `shadow_lab.wr_consensus_score` | 规则通道跨通道共识阈值（默认 4） |
 | `shadow_lab.bbw_squeeze` / `bbw_hot` | 布林带宽压缩/过热阈值（默认 20 / 25） |
+| `outcomes.sample_rejects.enabled` | 是否从 `seed_trace` 抽样落选标的入账（默认 true） |
+| `outcomes.sample_rejects.window_rate` / `veto_rate` / `nearmiss_rate` | 三类落选桶抽样率（默认 0.25 / 1.0 / 1.0） |
 
 ## 6. 代码锚点
 
@@ -93,7 +104,10 @@
 - [ ] 自动回填路径不刷 `n/N` 进度，种子收尾最多一行数量摘要  
 - [ ] `review`/`followthrough` 打印缺口看板、影子桶、影子指标实验（含 n/30 与前后半段）与 V1/V2 影子分对照  
 - [ ] 日报/周报展示质量分档的受影响股票与 T+1≥3%、T+3/T+5 表现；不改闸门  
-- [ ] review 末尾增量回填 F20 信号账本，并打印账本摘要 + 校准看板；失败不阻断 review  
+- [ ] review 末尾增量回填 F20 信号账本，并打印账本摘要 + 校准看板；失败不阻断 review
+- [x] 回填落盘 `base_close`/`base_entry` 与收盘口径 `lowc_*/highc_*/exitc_*`，版本 v3 自动重算旧样本
+- [x] 同日轨道升级保留已回填的止损/高低点列，不因换标签丢数据
+- [x] `seed_trace` 落选抽样稳定可复现，`scan_details` 已覆盖标的不重复入账  
 - [ ] 低吸进度可打印  
 - [ ] selftest 覆盖 record/回填/自动回填/缺口/影子关键路径  
 

@@ -141,6 +141,27 @@ def gate_counterfactual(cfg: Optional[Config] = None) -> dict:
     }
 
 
+def _close_mark(r: dict, side: str) -> Optional[float]:
+    """取与收益同基准（记录日收盘）的低/高点。
+
+    v3 起回填直接落 ``lowc_t3``/``highc_t3``；旧样本只有按选票价算的
+    ``low_t3``/``high_t3``，用 base_entry/base_close 比例换算到收盘口径，
+    避免把两套基准混进同一条曲线。换算所需的基准缺失时返回 None。
+    """
+    key = "lowc_t3" if side == "stop" else "highc_t3"
+    mark = r.get(key)
+    if mark is not None:
+        return float(mark)
+    legacy = r.get("low_t3") if side == "stop" else r.get("high_t3")
+    if legacy is None:
+        return None
+    entry = r.get("base_entry") or r.get("pick_close")
+    close = r.get("base_close") or r.get("close")
+    if not entry or not close:
+        return None
+    return ((1 + float(legacy) / 100.0) * float(entry) / float(close) - 1) * 100.0
+
+
 def _curve(rows: List[dict], widths: List[float], side: str) -> dict:
     points = []
     for w in widths:
@@ -148,13 +169,13 @@ def _curve(rows: List[dict], widths: List[float], side: str) -> dict:
         hits = 0
         for r in rows:
             close = r.get("chg_t3")
-            mark = r.get("low_t3") if side == "stop" else r.get("high_t3")
+            mark = _close_mark(r, side)
             if close is None or mark is None:
                 continue
-            if side == "stop" and float(mark) <= -w:
+            if side == "stop" and mark <= -w:
                 vals.append(-w)
                 hits += 1
-            elif side == "target" and float(mark) >= w:
+            elif side == "target" and mark >= w:
                 vals.append(w)
                 hits += 1
             else:
@@ -168,7 +189,7 @@ def _curve(rows: List[dict], widths: List[float], side: str) -> dict:
 
 
 def exit_width_curves(cfg: Optional[Config] = None) -> dict:
-    """止损/止盈宽度粗估：只用已落盘的 T+3 低/高点和收盘，不复现日内先后。
+    """止损/止盈宽度粗估：T+3 低/高点与收盘统一按记录日收盘口径。
 
     止损曲线：低点触及 -w 就记 -w，否则按 T+3 收盘；未计止盈。
     止盈曲线：高点触及 +w 就记 +w，否则按 T+3 收盘；未计止损。
@@ -177,8 +198,8 @@ def exit_width_curves(cfg: Optional[Config] = None) -> dict:
     cfg = cfg or load_config()
     rows = [r for r in followthrough.load_valid_records(cfg)
             if r.get("chg_t3") is not None]
-    stop_rows = [r for r in rows if r.get("low_t3") is not None]
-    tp_rows = [r for r in rows if r.get("high_t3") is not None]
+    stop_rows = [r for r in rows if _close_mark(r, "stop") is not None]
+    tp_rows = [r for r in rows if _close_mark(r, "target") is not None]
     return {
         "n": len(rows), "n_stop": len(stop_rows), "n_tp": len(tp_rows),
         "stop": _curve(stop_rows, [3, 4, 5, 6, 7, 8, 10], "stop"),

@@ -161,6 +161,52 @@ def check_backfill_roll_forward(t: Suite, cfg: Config) -> None:
         ft.save_records(orig, cfg, merge_disk=False)
 
 
+def check_backfill_dual_base(t: Suite, cfg: Config) -> None:
+    """选票价与记录日收盘分家：base 显式落盘，收盘口径 lowc/highc/exitc 可对账。"""
+    t.head("跟涨样本 · 双基准落盘")
+    from tea.analysis import followthrough as ft
+
+    class _Market:
+        rows = [
+            {"date": "2026-08-07", "close": 9.31, "low": 9.2, "high": 9.4},
+            {"date": "2026-08-10", "close": 10.0, "low": 9.9, "high": 10.2},
+            {"date": "2026-08-11", "close": 9.0, "low": 8.8, "high": 9.6},
+            {"date": "2026-08-12", "close": 9.5, "low": 9.2, "high": 10.0},
+            {"date": "2026-08-13", "close": 10.5, "low": 9.9, "high": 10.8},
+            {"date": "2026-08-14", "close": 10.6, "low": 10.0, "high": 10.9},
+            {"date": "2026-08-17", "close": 10.7, "low": 10.1, "high": 11.0},
+        ]
+
+        def get_klines(self, code: str, limit: int = 120):
+            return list(self.rows)
+
+    orig = ft.load_records(cfg)
+    try:
+        ft.save_records([{
+            "date": "2026-08-10", "code": "600452", "name": "双基准",
+            "chg_pct": 7.41, "close": 10.0, "sl_pct": 5.0, "tp_pct": 10.0,
+            "data_status": ft.STATUS_VALID, "next_chg": None, "result": None,
+        }], cfg, merge_disk=False)
+        upd = ft.update_results(_Market(), cfg)
+        t.eq("双基准样本已回填", upd.get("updated"), 1)
+        rec = next(r for r in ft.load_records(cfg) if r.get("code") == "600452")
+        t.eq("记录日收盘基准落盘", rec.get("base_close"), 10.0)
+        t.eq("选票价基准落盘", rec.get("base_entry"), 9.31)
+        t.eq("收益按收盘起算", rec.get("chg_t3"), 5.0)
+        t.eq("选票口径 T+3 低点", rec.get("low_t3"), -5.48)
+        t.eq("收盘口径 T+3 低点", rec.get("lowc_t3"), -12.0)
+        t.ok("收盘口径不高于选票口径", rec["lowc_t3"] < rec["low_t3"])
+        t.eq("选票口径 T+3 高点", rec.get("high_t3"), 16.0)
+        t.eq("收盘口径 T+3 高点", rec.get("highc_t3"), 8.0)
+        t.eq("选票口径止损撮合", rec.get("exit_t3"), -5.0)
+        t.eq("收盘口径止损撮合", rec.get("exitc_t3"), -5.0)
+        t.eq("版本升到 v3", rec.get("backfill_ver"), ft.BACKFILL_VER)
+        upd2 = ft.update_results(_Market(), cfg)
+        t.eq("同版本二次回填不重复", upd2.get("updated"), 0)
+    finally:
+        ft.save_records(orig, cfg, merge_disk=False)
+
+
 def check_shadow_lab(t: Suite, cfg: Config) -> None:
     """影子指标：派生字段落盘、每桶 n/30 进度、前后半段稳定性。"""
     t.head("跟涨样本 · 影子指标实验")

@@ -55,7 +55,8 @@
 | 质量确认 | `shadow_lab_quality`（0–2）`shadow_lab_quality_detail` | `tier`（严格档/强势跟涨档 +1）× `sector_chg`（≥4% +1）；只用于日报/周报展示与样本分层，不进闸；旧样本按 `tier`/`sector_chg` 即时重算，缺失 `sector_chg` 可用 `followthrough --backfill-sector-chg` 从同日 `scan_details` 补 |
 | 因子 | `bias_ma20` `bb_mid/upper/lower` `bb_pct_b` `bb_bandwidth` `vol_ratio` `atr_pct` `turnover` `intraday` … | 阶段 2 归因（布林只观测不落闸） |
 | 回填 | `next_chg`/`result`、`chg_t2`/`chg_t3`/`chg_t5`、`result_t1/t2/t3/t5` | 胜率与三日对照；T+n 统一按收盘 > `t3_win_chg_pct` 判成败 |
-| 基准 | `pick_close` `pick_price_basis`（`recorded`/`derived`/`rolled`/`actual`）`chg_day_date` `backfill_date` `backfill_note` | 选票价与真实收盘分家；周末样本顺延到下一交易日并标 `rolled` |
+| 回填·双基准 | `low_t*`/`high_t*`/`exit_t*`（选票价口径）、`lowc_t*`/`highc_t*`/`exitc_t*`（收盘口径） | 止损/止盈研究用选票口径；跨模块对账、宽度曲线用收盘口径 |
+| 基准 | `pick_close` `pick_price_basis`（`recorded`/`derived`/`rolled`/`actual`）`chg_day_date` `backfill_date` `backfill_note` `base_close` `base_entry` | 选票价与真实收盘分家；`base_close`/`base_entry` 显式落盘，周末样本顺延到下一交易日并标 `rolled` |
 | 质量 | `data_status`（`valid`/`legacy`）`data_quality`（`ok`/`degraded`）`backfill_ver` | 失效/降级样本排除归因；回填版本幂等 |
 
 字段增删 → **同步本文 + F11 + `record_seed` + selftest**，并在 CHANGELOG 留痕。
@@ -63,7 +64,10 @@
 ### 3.1 信号结果账本（`signal_outcomes.json`，F20）
 
 一条信号一个对象，`items` 以 `source|date|code|condition` 为键；`source` 为 `alert` /
-`watch` / `scan`。关键字段：
+`watch` / `scan`。`scan` 除 `scan_buyable/watch/near_miss/rejected` 外，还包含从
+`seed_trace.jsonl` 稳定哈希抽样的 `scan_reject_window`（涨幅窗边界）、
+`scan_reject_veto`（第3步硬否决）、`scan_reject_nearmiss`（近失补充）；抽样按
+`(date, code)` 去重并跳过板块代码与 `scan_details` 已覆盖标的。关键字段：
 
 | 字段组 | 示例键 | 用途 |
 |---|---|---|
@@ -102,6 +106,8 @@
 
 - **只做行情缓存与展示**：股数/成本/止损止盈/阶段始终以 `capital_state.json` 为准；
   菜单按 `code` 合并两者，账本变更立即反映。
+- 账本修正走 `portfolio.edit_position`（`tea pos-edit` / 菜单「修改持仓 / 成本价」）：
+  只改 `shares/entry/cost` 并写 `last_edited_at`，`stop/target/id/opened_at/stage` 不动。
 - 由 `tea watch-alert` 每轮扫描后写入，或 `tea pos --refresh` 显式刷新；
   空持仓也写空 `items`，避免菜单残留旧持仓。
 - 取数失败写 `quote_error` 并计入 `errors`，不中断整轮扫描；不进 `alert_history.json`/报告。
