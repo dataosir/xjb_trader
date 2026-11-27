@@ -278,6 +278,49 @@ def record_buy(code: str, name: str, shares: int, price: float,
             "added_shares": shares, "added_amount": round(shares * price, 2)}
 
 
+def edit_position(code: str, shares: Optional[int] = None, entry: Optional[float] = None,
+                  cfg: Optional[Config] = None) -> Optional[dict]:
+    """修正已登记持仓的股数 / 成本价（只改账本，不动止损止盈与建仓时间）。
+
+    与 add_manual_position 的区别：缺省字段保持原值，不清 9 分/身份快照，
+    也不重置阶段来源；股数、成本价至少给一个。
+    """
+    cfg = cfg or load_config()
+    code = utils.norm_code(code)
+    if shares is None and entry is None:
+        raise ValueError("股数与成本价至少修改一个")
+    if shares is not None:
+        shares = int(shares)
+        if shares <= 0:
+            raise ValueError("持仓股数必须大于 0")
+    if entry is not None:
+        entry = float(entry)
+        if entry <= 0:
+            raise ValueError("成本价必须大于 0")
+
+    st = load_state(cfg)
+    pos = next((p for p in st.get("positions", []) if p.get("code") == code), None)
+    if pos is None:
+        return None
+    if shares is not None:
+        pos["shares"] = shares
+        if pos.get("stage") == STAGE_GRAY:
+            full = max(int(pos.get("full_shares") or 0), shares)
+            pos["full_shares"] = full
+            pos["gray_shares"] = shares
+            pos["confirm_shares"] = max(0, full - shares)
+        else:
+            pos["full_shares"] = shares
+            pos["gray_shares"] = shares
+            pos["confirm_shares"] = 0
+    if entry is not None:
+        pos["entry"] = round(entry, 4)
+    pos["cost"] = round(float(pos.get("entry") or 0) * int(pos.get("shares") or 0), 2)
+    pos["last_edited_at"] = utils.now().strftime("%Y-%m-%d %H:%M:%S")
+    save_state(st, cfg)
+    return pos
+
+
 def add_confirm(code: str, price: float, cfg: Optional[Config] = None) -> Optional[dict]:
     """确认仓补足 70%。"""
     cfg = cfg or load_config()

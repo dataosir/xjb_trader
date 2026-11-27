@@ -63,7 +63,7 @@
 | `winrate-scan` | F05 |
 | `plan` / `plan-check` / `plan-clear` | F07 |
 | `run` / `eval` | F08（+ F02/F04） |
-| `pos` / `pos --refresh` / `pos-add` / `pos-rm` / `capital` / `add-confirm` / `close [--shares]` / `buy-record` | F09 |
+| `pos` / `pos --refresh` / `pos-add` / `pos-edit` / `pos-rm` / `capital` / `add-confirm` / `close [--shares]` / `buy-record` | F09 |
 | `watch` | F10 |
 | `watch-alert` | F16（+ F10） |
 | `weekly-email` | F17（+ F12） |

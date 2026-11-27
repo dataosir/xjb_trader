@@ -5083,6 +5083,7 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         check_followthrough(t, c)
         from tea.tests.checks.followthrough import (
             check_backfill_roll_forward,
+            check_backfill_dual_base,
             check_data_quality_exclusion,
             check_gate_blocked_recent,
             check_sector_chg_backfill,
@@ -5096,6 +5097,7 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         check_gate_blocked_recent(t, c)
         check_winrate_watch_full_persist(t, c, mk)
         check_backfill_roll_forward(t, c)
+        check_backfill_dual_base(t, c)
         check_data_quality_exclusion(t, c)
         check_sector_chg_backfill(t, c)
         check_shadow_lab(t, c)
@@ -5123,8 +5125,10 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         check_watch_track_prune(t, c)
         from tea.tests.checks.alert_feed import check_alert_feed
         check_alert_feed(t, c)
-        from tea.tests.checks.portfolio import check_buy_record, check_partial_close
+        from tea.tests.checks.portfolio import (check_buy_record, check_edit_position,
+                                                check_partial_close)
         check_buy_record(t, c)
+        check_edit_position(t, c)
         check_partial_close(t, c)
         from tea.tests.checks.holdings import check_holdings
         check_holdings(t, c)

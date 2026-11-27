@@ -131,7 +131,12 @@
   - 只有剩余为 0 才删除持仓；流水含 `partial` / `remaining_shares`
 - `runner.watch_alert()` — 即使 `alert.position_exit_enabled=false` 也扫描持仓更新快照，仅不生成卖点 feed/邮件
 - `runner.close_trade()` — 部分减仓保留卖点；清仓才 `pricetrack.mark_sold()` 并标记当天卖点已读
-- CLI：`tea pos --refresh`（刷新快照）、`tea close CODE [--shares N] [--price P] [--reason TEXT]`
+- `portfolio.edit_position(code, shares=None, entry=None, cfg=None)`
+  - 修正账本股数/成本价，至少给一个；非法值抛 `ValueError`，无该持仓返回 `None`
+  - 只更新 `shares/entry/cost` 并记 `last_edited_at`；`stop/target/sl_pct/tp_pct/id/opened_at/stage`
+    与 9 分快照不变；灰度阶段维持 `gray+confirm=full` 不变式
+- CLI：`tea pos --refresh`（刷新快照）、`tea close CODE [--shares N] [--price P] [--reason TEXT]`、
+  `tea pos-edit CODE [--shares N] [--price P]`（修正股数/成本价）
 
 **编排与通道**
 

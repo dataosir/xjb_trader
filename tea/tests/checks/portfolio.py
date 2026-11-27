@@ -145,6 +145,89 @@ def check_buy_record(t: Suite, cfg: Config) -> None:
             os.environ["TEA_HOME"] = old_home
 
 
+def check_edit_position(t: Suite, cfg: Config) -> None:
+    """修正持仓：只改股数/成本，保留止损止盈/建仓时间与 3-7 不变式。"""
+    t.head("持仓 · 修改股数与成本价")
+    from tea.config.config_store import Config
+
+    old_home = os.environ.get("TEA_HOME")
+    home = tempfile.mkdtemp(prefix="tea_edit_position_")
+    os.environ["TEA_HOME"] = home
+    try:
+        c = Config({}, path=os.path.join(home, "tea_config.json"))
+        for key in ("capital_state_file",):
+            path = c.data_file(key)
+            if os.path.exists(path):
+                os.remove(path)
+
+        code = "600920"
+        res = portfolio.add_manual_position(code, "测试修改", 1000, 10.0, c,
+                                            sl_pct=5, tp_pct=10)
+        pos = res["pos"]
+        old_id, old_at = pos.get("id"), pos.get("opened_at")
+        old_fee = pos.get("fee")
+
+        edited = portfolio.edit_position(code, shares=600, entry=12.5, cfg=c)
+        t.ok("修改命中持仓", edited is not None)
+        t.eq("修改后股数", edited.get("shares"), 600)
+        t.eq("修改后成本价", edited.get("entry"), 12.5)
+        t.eq("修改后成本额", edited.get("cost"), 7500.0, tol=1e-6)
+        t.eq("保留止损", edited.get("stop"), 9.5, tol=1e-6)
+        t.eq("保留止盈", edited.get("target"), 11.0, tol=1e-6)
+        t.eq("保留 id", edited.get("id"), old_id)
+        t.eq("保留建仓时间", edited.get("opened_at"), old_at)
+        t.eq("保留 fee", edited.get("fee"), old_fee)
+        t.ok("记录修改时间", bool(edited.get("last_edited_at")))
+        t.eq("满仓 3-7 不变式",
+             edited.get("gray_shares") + edited.get("confirm_shares"),
+             edited.get("full_shares"))
+
+        only_entry = portfolio.edit_position(code, entry=9.9, cfg=c)
+        t.eq("只改成本保留股数", only_entry.get("shares"), 600)
+        t.eq("只改成本生效", only_entry.get("entry"), 9.9)
+        only_shares = portfolio.edit_position(code, shares=800, cfg=c)
+        t.eq("只改股数生效", only_shares.get("shares"), 800)
+        t.eq("只改股数保留成本", only_shares.get("entry"), 9.9)
+
+        # ---- 灰度阶段：confirm 计划随 total 收缩，3-7 不变式仍成立
+        gray_code = "600921"
+        portfolio.add_manual_position(gray_code, "测试灰度改", 1000, 10.0, c, sl_pct=5)
+        st = portfolio.load_state(c)
+        gp = next(p for p in st["positions"] if p["code"] == gray_code)
+        gp.update({"shares": 300, "gray_shares": 300, "confirm_shares": 700,
+                   "full_shares": 1000, "stage": portfolio.STAGE_GRAY,
+                   "cost": 3000.0})
+        portfolio.save_state(st, c)
+        gedit = portfolio.edit_position(gray_code, shares=400, cfg=c)
+        t.eq("灰度改后实际股数", gedit.get("shares"), 400)
+        t.eq("灰度仓跟随股数", gedit.get("gray_shares"), 400)
+        t.eq("确认仓收缩到计划总量", gedit.get("confirm_shares"), 600)
+        t.eq("灰度 3-7 不变式",
+             gedit.get("gray_shares") + gedit.get("confirm_shares"),
+             gedit.get("full_shares"))
+
+        # ---- 非法输入：拒绝且不改账本
+        t.ok("不存在持仓返回 None",
+             portfolio.edit_position("600999", shares=100, cfg=c) is None)
+        for kwargs in ({"shares": 0}, {"entry": 0}, {"entry": -1.0}):
+            try:
+                portfolio.edit_position(code, cfg=c, **kwargs)
+                t.ok(f"非法修改 {kwargs} 应拒绝", False)
+            except ValueError:
+                t.ok(f"非法修改 {kwargs} 被拒绝", True)
+        try:
+            portfolio.edit_position(code, cfg=c)
+            t.ok("未给字段应拒绝", False)
+        except ValueError:
+            t.ok("未给字段被拒绝", True)
+        t.eq("非法修改不改账本", portfolio.find_position(code, c).get("entry"), 9.9)
+    finally:
+        if old_home is None:
+            os.environ.pop("TEA_HOME", None)
+        else:
+            os.environ["TEA_HOME"] = old_home
+
+
 def check_partial_close(t: Suite, cfg: Config) -> None:
     """部分减仓：保留剩余持仓/费用分摊/3-7 不变式；清仓才结束跟踪。"""
     t.head("持仓 · 部分减仓与清仓")

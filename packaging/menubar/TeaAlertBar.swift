@@ -26,6 +26,14 @@ func priceText(_ value: Double?) -> String {
     return String(format: "%.2f", v)
 }
 
+// 成本价可能是加权均价，保留最多 4 位小数，避免只改股数时把成本四舍五入到分。
+func costText(_ value: Double) -> String {
+    var s = String(format: "%.4f", value)
+    while s.hasSuffix("0") { s.removeLast() }
+    if s.hasSuffix(".") { s.removeLast() }
+    return s
+}
+
 func signedMoney(_ value: Double?) -> String {
     guard let v = value else { return "—" }
     return String(format: "%+.2f", v)
@@ -212,12 +220,14 @@ final class HoldingAction: NSObject {
     let code: String
     let name: String
     let shares: Int
+    let entry: Double
     let price: Double?
 
     init(holding: HoldingItem) {
         self.code = holding.code
         self.name = holding.name
         self.shares = holding.shares
+        self.entry = holding.entry
         self.price = holding.price ?? holding.entry
     }
 }
@@ -436,16 +446,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
                 ])
         }
-        var tip = "TEA 盘中提醒"
-        if !holdings.isEmpty { tip += " · 持仓 \(holdings.count) 只" }
-        if !feedDate.isEmpty { tip += " · \(feedDate)" }
-        if !scanAt.isEmpty { tip += " · 扫描 \(scanAt)" }
-        if !holdingsAt.isEmpty { tip += " · 持仓行情 \(holdingsAt)" }
-        let warnCount = items.filter { $0.isNearStop }.count
-        if warnCount > 0 { tip += " · 止损预警 \(warnCount)" }
-        if !feedError.isEmpty { tip += "\n\(feedError)" }
-        if !holdingsError.isEmpty { tip += "\n\(holdingsError)" }
-        button.toolTip = tip
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -516,6 +516,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let refresh = NSMenuItem(title: "刷新", action: #selector(refresh), keyEquivalent: "r")
         refresh.target = self
         menu.addItem(refresh)
+
+        let restart = NSMenuItem(title: "重启菜单栏 App", action: #selector(restartApp),
+                                 keyEquivalent: "")
+        restart.target = self
+        restart.toolTip = "重启本 App（重装或修改源码后用它载入新版本）"
+        menu.addItem(restart)
 
         let open = NSMenuItem(title: "打开提醒数据", action: #selector(openFeed), keyEquivalent: "")
         open.target = self
@@ -638,6 +644,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         close.target = self
         close.representedObject = HoldingAction(holding: holding)
         sub.addItem(close)
+
+        sub.addItem(.separator())
+        let edit = NSMenuItem(title: "修改持仓 / 成本价…",
+                              action: #selector(recordHoldingEdit(_:)),
+                              keyEquivalent: "")
+        edit.target = self
+        edit.representedObject = HoldingAction(holding: holding)
+        sub.addItem(edit)
 
         sub.addItem(.separator())
         let copyCode = NSMenuItem(title: "复制股票代码", action: #selector(copyCode(_:)),
@@ -986,6 +1000,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       failureTitle: "记录清仓失败")
     }
 
+    @objc private func recordHoldingEdit(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? HoldingAction else { return }
+        guard !cliPython.isEmpty, !cliWorkdir.isEmpty else {
+            showMessage("无法修改持仓", "菜单栏 App 版本过旧：请重新运行 tea menubar install",
+                        warning: true)
+            return
+        }
+        if recording { return }
+
+        let dialog = NSAlert()
+        dialog.messageText = "修改持仓 \(action.code) \(action.name)"
+        dialog.informativeText = "仅修正账本里的股数与成本价，不会发出委托；"
+            + "止损、止盈与建仓时间保持不变。"
+        dialog.alertStyle = .informational
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 64))
+        let label1 = NSTextField(labelWithString: "持仓股数")
+        label1.frame = NSRect(x: 0, y: 38, width: 80, height: 18)
+        let field1 = NSTextField(frame: NSRect(x: 86, y: 34, width: 170, height: 24))
+        field1.stringValue = "\(action.shares)"
+        let label2 = NSTextField(labelWithString: "成本价")
+        label2.frame = NSRect(x: 0, y: 6, width: 80, height: 18)
+        let field2 = NSTextField(frame: NSRect(x: 86, y: 2, width: 170, height: 24))
+        if action.entry > 0 {
+            field2.stringValue = costText(action.entry)
+        }
+        box.addSubview(label1)
+        box.addSubview(field1)
+        box.addSubview(label2)
+        box.addSubview(field2)
+        dialog.accessoryView = box
+        dialog.addButton(withTitle: "保存修改")
+        dialog.addButton(withTitle: "取消")
+        dialog.window.initialFirstResponder = field1
+
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
+
+        let raw = field1.stringValue.trimmingCharacters(in: .whitespaces)
+        guard let shares = Int(raw), shares > 0 else {
+            showMessage("股数无效", "持仓股数必须是大于 0 的整数。", warning: true)
+            return
+        }
+        let priceRaw = field2.stringValue.trimmingCharacters(in: .whitespaces)
+        guard let entry = Double(priceRaw), entry > 0 else {
+            showMessage("成本价无效", "请重新输入大于 0 的数字。", warning: true)
+            return
+        }
+
+        let args = ["-m", "tea", "pos-edit", action.code,
+                    "--shares", "\(shares)",
+                    "--price", costText(entry)]
+        runTeaCommand(args, successTitle: "已修改持仓 \(action.code) \(action.name)",
+                      failureTitle: "修改持仓失败")
+    }
+
     @objc private func refreshHoldings() {
         guard !cliPython.isEmpty, !cliWorkdir.isEmpty else {
             showMessage("无法刷新持仓行情",
@@ -1110,6 +1179,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openFeed() {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: feedPath)])
+    }
+
+    @objc private func restartApp() {
+        // 优先交给 launchd 原地重启（保留单实例）；手动直接运行时退化为自拉起。
+        let kick = Process()
+        kick.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        kick.arguments = ["kickstart", "-k", "gui/\(getuid())/com.tea.alertbar"]
+        var kicked = false
+        do {
+            try kick.run()
+            kick.waitUntilExit()
+            kicked = kick.terminationStatus == 0
+        } catch {
+            kicked = false
+        }
+        if kicked {
+            // launchd 会结束当前进程；保底再退出一次，避免残留重复图标。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { NSApp.terminate(nil) }
+            return
+        }
+        relaunchSelf()
+    }
+
+    private func relaunchSelf() {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        task.arguments = Array(CommandLine.arguments.dropFirst())
+        do {
+            try task.run()
+        } catch {
+            showMessage("重启失败", "无法启动新实例：\(error)", warning: true)
+            return
+        }
+        NSApp.terminate(nil)
     }
 
     @objc private func quit() {

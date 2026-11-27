@@ -15,6 +15,7 @@
   tea menubar              macOS 菜单栏盘中提醒（安装 / 卸载 / 状态）
   tea status / weather / pos / trades / stats / weekly
   tea buy-record            记录实盘买入（按股数/总金额；默认加仓加权平均）
+  tea pos-edit              修正持仓股数 / 成本价（只改账本，不动止损止盈）
   tea setup                配置向导（首次启动自动进入）
   tea setup-email          邮件提醒邮箱配置（163 SMTP）
   tea setup-notify         观察池提醒通道（macOS 弹窗 + Bark Push）
@@ -371,6 +372,24 @@ def cmd_pos_add(args, cfg: Config) -> int:
     io.say(f"  ✓ {verb} {code} {name}：{args.shares} 股 @ {utils.num(args.price)}"
            f"（成本 {utils.money(args.shares * args.price)}"
            + (f"，建仓日 {pos.get('opened_date')}" if pos.get('opened_date') else "") + "）")
+    return 0
+
+
+def cmd_pos_edit(args, cfg: Config) -> int:
+    io = _io()
+    try:
+        pos = portfolio.edit_position(args.code, shares=args.shares,
+                                      entry=args.price, cfg=cfg)
+    except ValueError as exc:
+        io.say(f"  ✗ {exc}")
+        return 1
+    if not pos:
+        io.say(f"  持仓中无 {utils.norm_code(args.code)}")
+        return 1
+    io.say(f"  ✓ 已修改 {pos.get('code')} {pos.get('name')}：{pos.get('shares')} 股"
+           f" @ 成本 {utils.num(pos.get('entry'))}（成本额 {utils.money(pos.get('cost'))}）")
+    io.say(f"    止损 {utils.num(pos.get('stop'))} / 止盈 {utils.num(pos.get('target'))}"
+           " 未改动")
     return 0
 
 
@@ -1151,6 +1170,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="不移出观察池、不清买点提醒")
     br.add_argument("--date", help="建仓日 YYYY-MM-DD（默认今天）")
     br.set_defaults(func=cmd_buy_record)
+
+    pe = sub.add_parser("pos-edit", help="修改已登记持仓的股数 / 成本价")
+    pe.add_argument("code")
+    pe.add_argument("--shares", type=int, help="修正后的持仓股数")
+    pe.add_argument("--price", type=float, help="修正后的成本价")
+    pe.set_defaults(func=cmd_pos_edit)
 
     pr = sub.add_parser("pos-rm", help="删除一条持仓记录")
     pr.add_argument("code")

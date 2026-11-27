@@ -2,8 +2,8 @@
 
 把 ``packaging/menubar/TeaAlertBar.swift`` 编译成 ``~/Applications/TEAAlerts.app``，
 并注册 ``com.tea.alertbar`` LaunchAgent（RunAtLoad + KeepAlive）实现登录常驻。
-App 只读 ``alert_feed.json`` 展示提醒；买点条目可调用 ``tea buy-record``
-登记用户已成交的实盘买入，不参与行情抓取与交易判断。
+App 只读 ``alert_feed.json`` 展示提醒；买点条目与持仓面板可调用 ``tea buy-record`` /
+``tea close`` / ``tea pos-edit`` 登记用户已成交的实盘买卖与账本修正，不参与行情抓取与交易判断。
 """
 from __future__ import annotations
 
@@ -204,7 +204,7 @@ def install(cfg: Config, io) -> int:
     io.say(f"  持仓账本：{portfolio.state_path(cfg)}")
     io.say(f"  持仓行情快照：{holdings.snapshot_path(cfg)}")
     io.say("  验证：tea alert-feed --test　或 --test-buy（菜单栏出现红色计数即生效）")
-    io.say("  持仓面板：菜单顶部「持仓」，可记录加仓/减仓/清仓，或刷新持仓行情")
+    io.say("  持仓面板：菜单顶部「持仓」，可记录加仓/减仓/清仓、修改股数/成本价，或刷新持仓行情")
     io.say("  已读：菜单里点「标记已读」，或 tea alert-feed --ack-all")
     return 0
 

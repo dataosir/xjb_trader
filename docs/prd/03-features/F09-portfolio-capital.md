@@ -12,6 +12,7 @@
   （按股数或按金额，默认加权加仓，`--replace` 覆盖）；卖出：`close`。  
 - 加仓/减仓/清仓已在券商成交后，可从菜单栏「持仓（N）」直接登记，不必再切命令行；
   `close --shares` 支持部分减仓，保留剩余仓位。
+- 股数/成本价录错：`pos-edit`（菜单「修改持仓 / 成本价」）原地修正，保留止损止盈与建仓时间。
 - `pos` / `capital` 查看盈亏与种子对照；`pos --refresh` 刷新菜单持仓面板的行情快照。
 
 ## 3. 功能范围
@@ -51,6 +52,11 @@
      部分减仓保留卖点提醒。
 6. 每笔卖出（含部分减仓）在 `trades.json` 独立记一条：`shares=本次卖出`、`partial`、
    `remaining_shares`；`stats`/`weekly` 按已实现盈亏口径统计，同一持仓可能有多条卖出流水。
+7. `pos-edit CODE [--shares N] [--price P]`（至少给一个）：只更新 `shares/entry/cost`，
+   记 `last_edited_at`；`stop/target/sl_pct/tp_pct/id/opened_at/opened_date/stage` 与 9 分
+   快照不变。灰度阶段改股数时 `full_shares = max(原计划, 新股数)`、
+   `confirm_shares = full_shares - shares`（新股数达到原计划即归 0），
+   继续满足 3/7 不变式；非法股数/价格抛 `ValueError` 且不落盘。
 
 **边界**：股数/价格以用户输入或现价为准；行情延迟可能导致账本与实盘短暂不一致——以用户确认为准。
 加仓非幂等，重复登记需用 `--replace` 修正；补登不会自动下单或平仓。
@@ -70,8 +76,8 @@
 - `tea/portfolio/portfolio.py` / `trades.py` / `holdings.py`
 - `tea/runtime/runner.py` · `confirm_position` / `close_trade` / `buy_plan_item` / `record_buy` / `holdings_review`
 - `packaging/menubar/TeaAlertBar.swift` · 持仓面板与快捷登记（`tea close` / `buy-record` / `pos --refresh`）
-- CLI：`pos`（`--refresh`）/ `pos-add` / `pos-rm` / `capital` / `add-confirm` /
-  `close`（`--shares` / `--price`）/ `buy-record` / `trades`
+- CLI：`pos`（`--refresh`）/ `pos-add` / `pos-edit`（修正股数/成本价）/ `pos-rm` / `capital` /
+  `add-confirm` / `close`（`--shares` / `--price`）/ `buy-record` / `trades`
 
 ## 7. 验收标准
 

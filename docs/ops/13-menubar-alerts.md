@@ -13,8 +13,8 @@
 避免真破线才发现。
 
 App 只读 `data/alert_feed.json` 与持仓账本/行情快照，不联网、不下单、不平仓。
-买点条目与顶部「持仓（N）」面板可在菜单里**登记已成交实盘**（`tea buy-record` / `tea close`），
-只写账本，不触发任何委托。行情快照由 `watch-alert` 或用户显式点「刷新持仓行情」更新。
+买点条目与顶部「持仓（N）」面板可在菜单里**登记已成交实盘**（`tea buy-record` / `tea close` /
+`tea pos-edit`），只写账本，不触发任何委托。行情快照由 `watch-alert` 或用户显式点「刷新持仓行情」更新。
 
 ---
 
@@ -97,7 +97,9 @@ tea buy-record 001337 --shares 200 --price 31.75 --no-sync
   - 记录减仓：默认一半股数（至少 1 股），`tea close CODE --shares N --price P`；
     成功后剩余仓位与卖点提醒保留；
   - 记录清仓：二次确认「仅登记账本，不会发出委托」，`tea close CODE --price P`；
-    成功后持仓消失、对应卖点标记已读。
+    成功后持仓消失、对应卖点标记已读；
+  - 修改持仓 / 成本价：弹窗预填当前股数与成本价，`tea pos-edit CODE --shares N --price P`；
+    只修正账本，止损/止盈/建仓时间/阶段与 9 分快照保持不变。
 - 底部分别显示总资金/可用资金/持仓成本与快照时间；「刷新持仓行情」执行
   `tea pos --refresh`，只有显式点击才联网。
 - 账本是权威：菜单里的股数/成本以账本为准，快照过期只影响现价与浮盈亏展示。
@@ -115,9 +117,25 @@ tea close 001337 --shares 100 --price 33.20 --reason 菜单减仓
 
 # 清仓：删除持仓、标记 pricetrack sold、清当天卖点
 tea close 001337 --price 33.20 --reason 菜单清仓
+
+# 修正账本：股数/成本价至少给一个；止损止盈与建仓时间不变
+tea pos-edit 001337 --shares 300 --price 30.80
 ```
 
 > 菜单不校验整手/T+1，减仓股数只需 `0 < N <= 当前持仓`；实际成交以券商为准。
+
+---
+
+## 2.3 重启菜单栏 App
+
+替换 `~/Applications/TEAAlerts.app` 的二进制后，运行中的进程仍是旧代码。
+菜单底部「重启菜单栏 App」可原地重启：
+
+- LaunchAgent 托管时执行 `launchctl kickstart -k gui/<uid>/com.tea.alertbar`，
+  由 launchd 结束旧进程并拉起新二进制（保持单实例）；
+- 手动直接运行时退化为自拉起：用相同命令行参数启动新实例，再退出旧进程；
+- 等价命令 `launchctl kickstart -k gui/$(id -u)/com.tea.alertbar`。
+  换新版本仍建议直接 `tea menubar install`（编译 + 重启一步完成）。
 
 ---
 
@@ -194,6 +212,8 @@ tea alert-feed --ack-all
 | 持仓现价一直不更新 | 菜单不自带行情；点「刷新持仓行情」或等盘中 `watch-alert`；看 `holdings_snapshot.json` 的 `updated_at` |
 | 刷新持仓报行情失败 | 多为数据源瞬时失败；菜单保留上次快照并显示错误，稍后再点刷新；不影响账本 |
 | 减仓提示「超过持仓」 | 输入股数大于账本持仓；先用 `tea pos` 核对，成交已发生但账本未补登时先改账本再减 |
+| 菜单没有「修改持仓 / 成本价」 | 旧 App：重跑 `tea menubar install`；改完用 `tea pos` 核对账本 |
+| 换了 App 二进制菜单还是旧功能 | 运行中的进程仍是旧代码：重跑 `tea menubar install`，或点菜单「重启菜单栏 App」 |
 | 清仓后卖点提醒还在 | 当天卖点按 key 已读；若条件仍满足但属新一波，下轮可能重新出现；先确认 `capital_state.json` 已无该持仓 |
 | 旧 App 记录了持仓但面板股数不变 | 旧 App 未传 `--capital/--holdings`；重装并确认 `plutil -p ~/Library/LaunchAgents/com.tea.alertbar.plist` 含这两个参数 |
 | 已读后 CLI 仍显示 | 确认 CLI 与 App 用同一 `TEA_HOME`；`tea menubar status` 与 `tea alert-feed` 应一致 |
