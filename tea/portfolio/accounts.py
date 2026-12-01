@@ -114,7 +114,11 @@ def _position_cost(p: dict) -> float:
 
 def transfer_account_capital(st: dict, amount: float,
                              from_account: str, to_account: str) -> None:
-    """在 capital_by_account 之间挪动额度；短线同步顶层 capital。"""
+    """账户改标时调整资金池（长线视为独立资金，不抽空短线预算）。
+
+    - short→long：long 池 +cost，短线池不动（长线仓本来就不该挤占短线可用）
+    - long→short：long 池 -cost（不低于 0），短线池不动
+    """
     amount = float(amount or 0.0)
     if amount == 0:
         return
@@ -126,8 +130,10 @@ def transfer_account_capital(st: dict, amount: float,
         ACCOUNT_SHORT: float(st.get("capital") or 0.0),
         ACCOUNT_LONG: 0.0,
     })
-    by[src] = float(by.get(src) or 0.0) - amount
-    by[dst] = float(by.get(dst) or 0.0) + amount
+    if dst == ACCOUNT_LONG and src == ACCOUNT_SHORT:
+        by[ACCOUNT_LONG] = float(by.get(ACCOUNT_LONG) or 0.0) + amount
+    elif dst == ACCOUNT_SHORT and src == ACCOUNT_LONG:
+        by[ACCOUNT_LONG] = max(0.0, float(by.get(ACCOUNT_LONG) or 0.0) - amount)
     st["capital"] = float(by.get(ACCOUNT_SHORT) or 0.0)
 
 
@@ -165,13 +171,23 @@ def migrate_state(st: dict, cfg: Optional[Config] = None) -> Tuple[dict, bool]:
             by_acc[ACCOUNT_LONG] = 0.0
             changed = True
 
-    # 长线持仓成本若大于 long 资金池，从 short 池挪过去（只增不反复抽）
+    # 长线池至少覆盖长线持仓成本；只上调 long，绝不抽 short（短线预算独立）
     long_used = sum(_position_cost(p) for p in positions
                     if normalize_account(p.get("account")) == ACCOUNT_LONG)
     long_cap = float(by_acc.get(ACCOUNT_LONG) or 0.0)
     if long_used > long_cap + 1e-6:
-        need = long_used - long_cap
-        transfer_account_capital(st, need, ACCOUNT_SHORT, ACCOUNT_LONG)
+        by_acc[ACCOUNT_LONG] = round(long_used, 2)
+        changed = True
+    # 若 short 被误抽成与顶层 capital 不一致的缺口，以顶层 capital 为准回正
+    short_cap = float(by_acc.get(ACCOUNT_SHORT) or 0.0)
+    top = float(st.get("capital") or 0.0)
+    # 仅当 short 显著为负且顶层 capital 非负时回正（修复错误抽池）
+    if short_cap < -1e-6 and top >= 0:
+        by_acc[ACCOUNT_SHORT] = top
+        changed = True
+    elif abs(short_cap - top) > 1e-6 and short_cap >= 0:
+        # 正常：顶层 capital 跟随 short 池
+        st["capital"] = short_cap
         changed = True
     return st, changed
 

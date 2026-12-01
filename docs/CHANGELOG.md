@@ -7,7 +7,7 @@
 ### 修复 · 双账户闭环（2026-12-01：卖点 key / 资金池 / 流水 / 改标清卖点）
 
 - **卖点 key**：`date|code|account|condition`，同码双仓不互相覆盖；旧 3 段 key 兼容 ack
-- **资金**：`available_cash` 默认短线口径；长线占用从 short 池挪到 long 池（迁移/改标）
+- **资金**：`available_cash` 默认短线口径；长线池独立补齐（不抽短线预算）；改标 short↔long 只调 long 池
 - **流水**：`close` 落盘 `account`
 - **改标 long**：强提醒关闭时自动 ack 当日该码强卖点/预警
 - **Plan**：`docs/superpowers/plans/2026-12-01-dual-account-closed-loop-fixes.md`
