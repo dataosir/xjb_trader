@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 观察 · 长线账户只读汇总（2026-12-01：不改闸）
+
+- **模块**：`tea/analysis/long_book.py` — 未平仓 MAE/MFE/水下天数/触及止损锚；已平仓按 `account=long` 过滤
+- **CLI**：`tea stats --account long`；`--account short` 仅过滤流水；默认 `tea stats` 不变
+- **硬约束**：不进 `signal_outcomes`、不改选股闸门 / `alert.long.*` / 默认 −20%
+- **规格/Plan**：`docs/superpowers/specs|plans/2026-12-01-long-account-readonly-summary*`
+- **自测**：1550/1550
+
 ### 手感 · 双账户菜单改标 / 买点选账户 / 邮件主题标签（2026-12-01）
 
 - **菜单持仓**：每只可「改为长线/短线（套默认止损）」→ `pos-edit --set-account --apply-defaults`；长线套 −20%；短线模板为空时保留原止损

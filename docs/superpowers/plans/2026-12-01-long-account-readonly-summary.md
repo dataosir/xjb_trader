@@ -33,9 +33,9 @@
 - Create/Modify: `tea/tests/checks/long_book.py`（或并入合适 checks 文件）
 - Modify: `tea/selftest.py`（仅注册 `check_*`）
 
-- [ ] 失败测试：合成 entry=10、K 线 low 最低 8、high 12、多日 close 分列成本上下 → `mae_pct=-20`、`mfe_pct=20`、`underwater_days`、`touched_stop`（stop=8.0）
-- [ ] 实现：`summarize_open_long(cfg, market)` / `summarize_closed_long(cfg)` / `format_long_summary(...)`
-- [ ] 通过自测该组
+- [x] 失败测试：合成 entry=10、K 线 low 最低 8、high 12、多日 close 分列成本上下 → `mae_pct=-20`、`mfe_pct=20`、`underwater_days`、`touched_stop`（stop=8.0）
+- [x] 实现：`summarize_open_long(cfg, market)` / `summarize_closed_long(cfg)` / `format_long_summary(...)`
+- [x] 通过自测该组
 
 ### Task 2: `stats` / CLI `--account`
 
@@ -44,9 +44,9 @@
 - Modify: `tea/runtime/cli.py`（`stats` 增加 `--account short|long`）
 - Modify: `tea/tests/checks/` 对应断言
 
-- [ ] 测试：`account=long` 只统计 long 流水；默认 stats 含短+无账户
-- [ ] `cmd_stats`：`--account long` 打印 closed + open 表 + 页脚免责
-- [ ] `--account short` 仅过滤流水，不跑 K 线 MAE（短线已有其它工具）
+- [x] 测试：`account=long` 只统计 long 流水；默认 stats 含短+无账户
+- [x] `cmd_stats`：`--account long` 打印 closed + open 表 + 页脚免责
+- [x] `--account short` 仅过滤流水，不跑 K 线 MAE（短线已有其它工具）
 
 ### Task 3: 文档闭环
 
@@ -55,6 +55,6 @@
 - Modify: `docs/CHANGELOG.md`、`docs/project-state.md`、`docs/INDEX.md`
 - 可选一句：`docs/ops/` 或 F20 交叉「长线不进短线校准」
 
-- [ ] INDEX 已含本 spec/plan
-- [ ] CHANGELOG 写明只读、不改闸
-- [ ] `python -m tea.selftest` 全绿；`ruff check`；commit（不 push除非用户要求）
+- [x] INDEX 已含本 spec/plan
+- [x] CHANGELOG 写明只读、不改闸
+- [x] `python -m tea.selftest` 全绿；`ruff check`；commit（不 push除非用户要求）

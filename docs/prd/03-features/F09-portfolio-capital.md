@@ -63,6 +63,9 @@
    `buy-record`/`pos-add --account`；`pos-edit --account long --apply-defaults` 改标并套模板。  
    同码双仓时操作须指定账户。详见
    [`../../superpowers/specs/2026-12-01-dual-account-stop-templates-design.md`](../../superpowers/specs/2026-12-01-dual-account-stop-templates-design.md)。
+9. **长线只读汇总（不改闸）**：`tea stats --account long` → 未平仓 MAE/MFE/水下天数/是否触及止损锚
+   + 已平仓 long 流水粗绩效；不进 `signal_outcomes`、不改默认止损。详见
+   [`../../superpowers/specs/2026-12-01-long-account-readonly-summary-design.md`](../../superpowers/specs/2026-12-01-long-account-readonly-summary-design.md)。
 
 **边界**：股数/价格以用户输入或现价为准；行情延迟可能导致账本与实盘短暂不一致——以用户确认为准。
 加仓非幂等，重复登记需用 `--replace` 修正；补登不会自动下单或平仓。
@@ -80,7 +83,8 @@
 ## 6. 代码锚点
 
 - `tea/portfolio/portfolio.py` / `trades.py` / `holdings.py`
-- `tea/runtime/runner.py` · `confirm_position` / `close_trade` / `buy_plan_item` / `record_buy` / `holdings_review`
+- `tea/analysis/long_book.py` · 长线只读 MAE/水下/触及止损汇总
+- `tea/runtime/runner.py` · `confirm_position` / `close_trade` / `buy_plan_item` / `record_buy` / `holdings_review` / `stats_report`
 - `packaging/menubar/TeaAlertBar.swift` · 持仓面板与快捷登记（`tea close` / `buy-record` / `pos --refresh`）
 - CLI：`pos`（`--refresh`）/ `pos-add` / `pos-edit`（修正股数/成本价）/ `pos-rm` / `capital` /
   `add-confirm` / `close`（`--shares` / `--price`）/ `buy-record` / `trades`

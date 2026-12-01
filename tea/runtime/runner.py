@@ -1216,11 +1216,35 @@ def daily_status(cfg: Optional[Config] = None, io: Optional[IO] = None,
 
 
 def stats_report(cfg: Optional[Config] = None, io: Optional[IO] = None,
-                 write: bool = False) -> dict:
-    """交易统计 + 归因（样本 <10 笔时结论仅供参考）。"""
+                 write: bool = False, account: Optional[str] = None,
+                 market: Optional[Market] = None) -> dict:
+    """交易统计 + 归因（样本 <10 笔时结论仅供参考）。
+
+    ``account=long``：走长线只读汇总（持仓 MAE + 平仓过滤），不改闸。
+    ``account=short``：仅过滤短线流水（含无 account 字段）。
+    """
     cfg = cfg or load_config()
     io = io or IO()
-    st = stats.overall(cfg)
+    from tea.portfolio import accounts as accounts_mod
+
+    if account and accounts_mod.normalize_account(account) == accounts_mod.ACCOUNT_LONG:
+        from tea.analysis import long_book as long_book_mod
+        mk = market or Market(cfg)
+        open_sum = long_book_mod.summarize_open_long(cfg, mk)
+        closed_sum = long_book_mod.summarize_closed_long(cfg)
+        text = long_book_mod.format_long_summary(open_sum, closed_sum, cfg)
+        io.say(text)
+        out = {"account": accounts_mod.ACCOUNT_LONG, "open": open_sum,
+               "closed": closed_sum, "text": text}
+        if write:
+            path = cfg.report_file(f"STATS_LONG_{utils.stamp()}.md")
+            utils.atomic_write(path, text + "\n")
+            out["report_path"] = path
+            io.say(f"  报告已存档：{path}")
+        return out
+
+    acc = accounts_mod.normalize_account(account) if account else None
+    st = stats.overall(cfg, account=acc)
     io.say(stats.format_stats(st, cfg))
     if write:
         path = cfg.report_file(f"STATS_{utils.stamp()}.md")

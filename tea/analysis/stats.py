@@ -131,10 +131,14 @@ def _hold_key(t: dict) -> str:
     return ">5 天"
 
 
-def attribution(cfg: Optional[Config] = None) -> Dict[str, Any]:
+def attribution(cfg: Optional[Config] = None,
+                account: Optional[str] = None) -> Dict[str, Any]:
     """全维度归因（供周报/统计菜单使用）。"""
+    from tea.analysis import long_book as long_book_mod
+
     cfg = cfg or load_config()
-    ts = trades_mod.effective_trades(cfg)
+    ts = long_book_mod.filter_trades_by_account(
+        trades_mod.effective_trades(cfg), account)
     return {
         "by_score": group_by(ts, _score_key),
         "by_identity": group_by(ts, lambda t: t.get("identity_tier")),
@@ -145,25 +149,43 @@ def attribution(cfg: Optional[Config] = None) -> Dict[str, Any]:
     }
 
 
-def overall(cfg: Optional[Config] = None) -> Dict[str, Any]:
-    """整体统计（含资金曲线、连续段、归因）。"""
+def overall(cfg: Optional[Config] = None,
+            account: Optional[str] = None) -> Dict[str, Any]:
+    """整体统计（含资金曲线、连续段、归因）。
+
+    ``account``：可选 short|long，过滤流水；缺省 account 字段视为 short。
+    """
+    from tea.analysis import long_book as long_book_mod
     from tea.portfolio import portfolio
+    from tea.portfolio import accounts as accounts_mod
+
     cfg = cfg or load_config()
-    ts = trades_mod.effective_trades(cfg)
+    ts = long_book_mod.filter_trades_by_account(
+        trades_mod.effective_trades(cfg), account)
     ts = sorted(ts, key=lambda t: (t.get("closed_date") or "", t.get("closed_at") or ""))
     p = perf(ts)
-    cap_now = portfolio.get_capital(cfg)
+    # 资金口径：分户时用对应池；未指定仍用短线 get_capital 兼容旧展示
+    if account:
+        cap_now = portfolio.get_capital(cfg, accounts_mod.normalize_account(account))
+        pos_n = len([x for x in portfolio.positions(cfg)
+                     if accounts_mod.normalize_account(x.get("account"))
+                     == accounts_mod.normalize_account(account)])
+    else:
+        cap_now = portfolio.get_capital(cfg)
+        pos_n = len(portfolio.positions(cfg))
     start = cap_now - (p["pnl"] or 0.0)
     return {
         "perf": p, "streaks": streaks(ts),
         "equity": equity_curve(ts, start),
         "capital_now": round(cap_now, 2),
-        "positions": len(portfolio.positions(cfg)),
-        "attribution": attribution(cfg),
-        "cancelled": len([t for t in trades_mod.load_trades(cfg)
-                          if t.get("result") == "cancelled"]),
+        "positions": pos_n,
+        "attribution": attribution(cfg, account=account),
+        "cancelled": len(long_book_mod.filter_trades_by_account(
+            [t for t in trades_mod.load_trades(cfg) if t.get("result") == "cancelled"],
+            account)),
         "first_date": ts[0].get("closed_date") if ts else None,
         "last_date": ts[-1].get("closed_date") if ts else None,
+        "account": account,
     }
 
 

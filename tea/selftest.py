@@ -5131,6 +5131,8 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         check_edit_position(t, c)
         check_partial_close(t, c)
         check_account_stops(t, c)
+        from tea.tests.checks.long_book import check_long_book
+        check_long_book(t, c)
         from tea.tests.checks.holdings import check_holdings
         check_holdings(t, c)
         from tea.tests.checks.outcomes import check_calibration, check_signal_outcomes

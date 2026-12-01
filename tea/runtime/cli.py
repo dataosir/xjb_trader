@@ -457,7 +457,8 @@ def cmd_trades(args, cfg: Config) -> int:
 
 
 def cmd_stats(args, cfg: Config) -> int:
-    runner.stats_report(cfg=cfg, io=_io(), write=args.write)
+    runner.stats_report(cfg=cfg, io=_io(), write=args.write,
+                        account=getattr(args, "account", None))
     return 0
 
 
@@ -1239,6 +1240,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sa = sub.add_parser("stats", help="统计与归因")
     sa.add_argument("--write", action="store_true", help="同时写 STATS_*.md")
+    sa.add_argument("--account", choices=("short", "long"),
+                    help="按账户过滤；long=长线只读汇总（MAE/水下/触及止损，不改闸）")
     sa.set_defaults(func=cmd_stats)
 
     oc = sub.add_parser("outcomes", help="信号结果账本（提醒/淘汰/扫描的 T+1/3/5）")

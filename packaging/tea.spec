@@ -61,6 +61,7 @@ HIDDEN = [
     "tea.tests.checks.alert_feed",
     "tea.tests.checks.followthrough",
     "tea.tests.checks.holdings",
+    "tea.tests.checks.long_book",
     "tea.tests.checks.outcomes",
     "tea.tests.checks.portfolio",
     "tea.tests.checks.screening",
@@ -78,6 +79,7 @@ HIDDEN = [
     "tea.analysis.sentiment",
     "tea.analysis.shadow_lab",
     "tea.analysis.stats",
+    "tea.analysis.long_book",
     # 配置层
     "tea.config",
     "tea.config.config_store",
