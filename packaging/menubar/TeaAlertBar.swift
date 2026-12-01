@@ -282,12 +282,37 @@ final class BuyAction: NSObject {
         self.tpPct = tpPct
     }
 
-    convenience init(alert: AlertItem) {
-        // 买点默认进短线账户
+    convenience init(alert: AlertItem, account: String = "short") {
+        // 观察池买点默认 short；「记为长线」显式传 long（套账户默认止损）
+        let acc = normalizeAccount(account)
+        let sl: Double?
+        let tp: Double?
+        if acc == "long" {
+            // 长线走账户模板（−20%/无止盈），不把短线计划位带进去
+            sl = nil
+            tp = nil
+        } else {
+            sl = alert.slPct
+            tp = alert.tpPct
+        }
         self.init(code: alert.code, name: alert.name,
                   price: alert.orderPrice ?? alert.price,
-                  slPct: alert.slPct, tpPct: alert.tpPct,
-                  account: "short")
+                  slPct: sl, tpPct: tp,
+                  account: acc)
+    }
+}
+
+final class SetAccountAction: NSObject {
+    let code: String
+    let name: String
+    let fromAccount: String
+    let targetAccount: String
+
+    init(holding: HoldingItem, targetAccount: String) {
+        self.code = holding.code
+        self.name = holding.name
+        self.fromAccount = normalizeAccount(holding.account)
+        self.targetAccount = normalizeAccount(targetAccount)
     }
 }
 
@@ -720,6 +745,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         edit.representedObject = HoldingAction(holding: holding)
         sub.addItem(edit)
 
+        // 账户切换：长线套 −20% 默认止损；短线模板为空时保留原止损
+        if holding.account == "long" {
+            let toShort = NSMenuItem(title: "改为短线（套默认止损）",
+                                     action: #selector(recordHoldingSetAccount(_:)),
+                                     keyEquivalent: "")
+            toShort.target = self
+            toShort.representedObject = SetAccountAction(holding: holding, targetAccount: "short")
+            sub.addItem(toShort)
+        } else {
+            let toLong = NSMenuItem(title: "改为长线（套默认止损）",
+                                    action: #selector(recordHoldingSetAccount(_:)),
+                                    keyEquivalent: "")
+            toLong.target = self
+            toLong.representedObject = SetAccountAction(holding: holding, targetAccount: "long")
+            sub.addItem(toLong)
+        }
+
         sub.addItem(.separator())
         let copyCode = NSMenuItem(title: "复制股票代码", action: #selector(copyCode(_:)),
                                   keyEquivalent: "")
@@ -878,17 +920,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if alert.kind != "sell" && !history {
             sub.addItem(.separator())
-            let byShares = NSMenuItem(title: "记录买入（按股数）…",
+            // 默认短线；另提供「记为长线」避免长线误进短线池
+            let byShares = NSMenuItem(title: "记录买入（短线·按股数）…",
                                       action: #selector(recordBuyByShares(_:)), keyEquivalent: "")
             byShares.target = self
-            byShares.representedObject = BuyAction(alert: alert)
+            byShares.representedObject = BuyAction(alert: alert, account: "short")
             sub.addItem(byShares)
 
-            let byAmount = NSMenuItem(title: "记录买入（按金额）…",
+            let byAmount = NSMenuItem(title: "记录买入（短线·按金额）…",
                                       action: #selector(recordBuyByAmount(_:)), keyEquivalent: "")
             byAmount.target = self
-            byAmount.representedObject = BuyAction(alert: alert)
+            byAmount.representedObject = BuyAction(alert: alert, account: "short")
             sub.addItem(byAmount)
+
+            let bySharesLong = NSMenuItem(title: "记为长线（按股数）…",
+                                          action: #selector(recordBuyByShares(_:)), keyEquivalent: "")
+            bySharesLong.target = self
+            bySharesLong.representedObject = BuyAction(alert: alert, account: "long")
+            sub.addItem(bySharesLong)
+
+            let byAmountLong = NSMenuItem(title: "记为长线（按金额）…",
+                                          action: #selector(recordBuyByAmount(_:)), keyEquivalent: "")
+            byAmountLong.target = self
+            byAmountLong.representedObject = BuyAction(alert: alert, account: "long")
+            sub.addItem(byAmountLong)
         }
         if !alert.firstSeen.isEmpty || !alert.lastSeen.isEmpty {
             sub.addItem(disabled("首次 \(alert.firstSeen) · 最近 \(alert.lastSeen)"))
@@ -953,11 +1008,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if recording { return }
 
+        let tag = accountTag(action.account)
         let dialog = NSAlert()
-        dialog.messageText = "记录买入 \(action.code) \(action.name)"
-        dialog.informativeText = byAmount
+        dialog.messageText = "记录买入 \(tag) \(action.code) \(action.name)"
+        let accHint = action.account == "long"
+            ? "账户：\(accountLabelCN(action.account))（套默认 −20% 止损、无止盈）。"
+            : "账户：\(accountLabelCN(action.account))。"
+        dialog.informativeText = accHint + (byAmount
             ? "输入本次投入总金额和实际成交价；股数按 100 股整数倍折算。"
-            : "输入本次买入股数和实际成交价。"
+            : "输入本次买入股数和实际成交价。")
         dialog.alertStyle = .informational
 
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 64))
@@ -1009,7 +1068,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let tp = action.tpPct {
             args.append(contentsOf: ["--tp", String(format: "%.2f", tp)])
         }
-        let tag = accountTag(action.account)
         runTeaCommand(args, successTitle: "已记录买入 \(tag) \(action.code) \(action.name)",
                       failureTitle: "记录买入失败")
     }
@@ -1121,6 +1179,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let tag = accountTag(action.account)
         runTeaCommand(args, successTitle: "已记录清仓 \(tag) \(action.code) \(action.name)",
                       failureTitle: "记录清仓失败")
+    }
+
+    @objc private func recordHoldingSetAccount(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? SetAccountAction else { return }
+        guard !cliPython.isEmpty, !cliWorkdir.isEmpty else {
+            showMessage("无法改账户", "菜单栏 App 版本过旧：请重新运行 tea menubar install",
+                        warning: true)
+            return
+        }
+        if recording { return }
+
+        let toTag = accountTag(action.targetAccount)
+        let toLabel = accountLabelCN(action.targetAccount)
+        let dialog = NSAlert()
+        dialog.messageText = "改为\(toLabel) \(action.code) \(action.name)"
+        if action.targetAccount == "long" {
+            dialog.informativeText = "将账户改为长线，并套默认止损（约 −20%、无止盈）。"
+                + "长线强提醒默认关闭。不会发出委托。"
+        } else {
+            dialog.informativeText = "将账户改为短线。短线无强制默认止损模板时保留当前止损/止盈；"
+                + "请确认短线风控位合适。不会发出委托。"
+        }
+        dialog.alertStyle = .informational
+        dialog.addButton(withTitle: "确认改为\(toLabel)")
+        dialog.addButton(withTitle: "取消")
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
+
+        let args = ["-m", "tea", "pos-edit", action.code,
+                    "--account", action.fromAccount,
+                    "--set-account", action.targetAccount,
+                    "--apply-defaults"]
+        runTeaCommand(args,
+                      successTitle: "已改为\(toTag) \(action.code) \(action.name)",
+                      failureTitle: "改账户失败")
     }
 
     @objc private func recordHoldingEdit(_ sender: NSMenuItem) {

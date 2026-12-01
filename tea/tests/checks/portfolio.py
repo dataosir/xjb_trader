@@ -529,6 +529,36 @@ def check_account_stops(t: "Suite", cfg: "Config") -> None:
             apply_account_defaults=True, cfg=c)
         t.ok("改标 long 后旧卖点已读隐藏", not any(
             r.get("code") == "600913" for r in af.visible_items(cfg=c)))
+
+        # ---- 短线模板为空时 apply-defaults 不清空已有止损
+        portfolio.record_buy("600914", "长短来回", 100, 10.0, c,
+                             account=accounts_mod.ACCOUNT_LONG)
+        long_pos = portfolio.find_position("600914", c, account=accounts_mod.ACCOUNT_LONG)
+        t.eq("长线止损先行", long_pos.get("stop"), 8.0, tol=1e-6)
+        back = portfolio.edit_position(
+            "600914", set_account=accounts_mod.ACCOUNT_SHORT,
+            apply_account_defaults=True, cfg=c,
+        )
+        t.eq("改回短线仍保留止损", back.get("stop"), 8.0, tol=1e-6)
+        t.eq("改回短线 account", back.get("account"), accounts_mod.ACCOUNT_SHORT)
+
+        # ---- 邮件主题带 [短]/[长]
+        t.eq("中文账户标签短", accounts_mod.account_label_cn("short"), "[短]")
+        t.eq("中文账户标签长", accounts_mod.account_label_cn("long"), "[长]")
+        sub1 = runner_mod._alert_digest_subject([], [{
+            "code": "600901", "name": "长线票", "account": "long",
+            "condition": "stop_loss", "condition_label": "止损触发",
+        }])
+        t.ok("单条卖点主题含[长]", sub1.startswith("[长]"))
+        t.ok("单条卖点主题含名称", "长线票" in sub1)
+        sub2 = runner_mod._alert_digest_subject([{
+            "code": "600902", "name": "买点票", "condition": "回踩买点",
+        }], [{
+            "code": "600901", "name": "长线票", "account": "long",
+            "condition_label": "止损触发",
+        }])
+        t.ok("多条主题含[短]", "[短]" in sub2)
+        t.ok("多条主题含[长]", "[长]" in sub2)
     finally:
         if old_home is None:
             os.environ.pop("TEA_HOME", None)

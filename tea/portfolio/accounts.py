@@ -26,6 +26,11 @@ def account_label(account: Optional[str]) -> str:
     return "[S]" if normalize_account(account) == ACCOUNT_SHORT else "[L]"
 
 
+def account_label_cn(account: Optional[str]) -> str:
+    """中文账户标签，与菜单栏 / 邮件主题一致。"""
+    return "[短]" if normalize_account(account) == ACCOUNT_SHORT else "[长]"
+
+
 def account_defaults(account: Optional[str],
                      cfg: Optional[Config] = None) -> Dict[str, Optional[float]]:
     """返回该账户默认 sl_pct / tp_pct（可为 None，表示不强制模板）。"""

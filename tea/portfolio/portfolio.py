@@ -411,13 +411,19 @@ def edit_position(code: str, shares: Optional[int] = None, entry: Optional[float
                 st, position_cost(pos), old_acc, new_acc)
         pos["account"] = new_acc
         if apply_account_defaults:
-            lv = accounts_mod.resolve_open_levels(
-                code, float(pos.get("entry") or 0), new_acc, cfg=cfg, apply_defaults=True,
-            )
-            pos["sl_pct"] = lv.get("sl_pct")
-            pos["tp_pct"] = lv.get("tp_pct")
-            pos["stop"] = lv.get("stop")
-            pos["target"] = lv.get("target")
+            # 短线模板默认 null：不清空已有止损；长线有 −20% 模板则重算（止盈可清掉）
+            defaults = accounts_mod.account_defaults(new_acc, cfg)
+            has_template = (defaults.get("sl_pct") is not None
+                            or defaults.get("tp_pct") is not None)
+            if has_template:
+                lv = accounts_mod.resolve_open_levels(
+                    code, float(pos.get("entry") or 0), new_acc,
+                    cfg=cfg, apply_defaults=True,
+                )
+                pos["sl_pct"] = lv.get("sl_pct")
+                pos["tp_pct"] = lv.get("tp_pct")
+                pos["stop"] = lv.get("stop")
+                pos["target"] = lv.get("target")
         # 改到长线且强提醒关闭：清理当日旧强卖点，避免「已改标仍像在盯止损」
         if (new_acc == accounts_mod.ACCOUNT_LONG
                 and not accounts_mod.long_exit_alerts_enabled(cfg)):

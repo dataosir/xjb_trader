@@ -874,19 +874,57 @@ def scheduled_review(cfg: Optional[Config] = None, market: Optional[Market] = No
 
 
 def _alert_digest_subject(watch_items: List[dict], pos_items: List[dict]) -> str:
-    """一次扫描只发一封：单条沿用「名称 条件 提醒」，多条给摘要主题。"""
+    """一次扫描只发一封：单条沿用「[短|长] 名称 条件 提醒」，多条给摘要主题。"""
+    from tea.portfolio import accounts as accounts_mod
+
+    def _item_tag(item: dict, *, default_short: bool) -> str:
+        raw = item.get("account")
+        if raw in (None, "") and default_short:
+            return accounts_mod.account_label_cn(accounts_mod.ACCOUNT_SHORT)
+        return accounts_mod.account_label_cn(raw)
+
     total = len(watch_items) + len(pos_items)
     if total == 1:
-        c = (watch_items or pos_items)[0]
-        label = (c.get("condition") if watch_items
-                 else (c.get("condition_label") or c.get("condition")))
-        return f"{c.get('name') or c.get('code')} {label} 提醒"
+        if watch_items:
+            c = watch_items[0]
+            tag = _item_tag(c, default_short=True)
+            label = c.get("condition")
+        else:
+            c = pos_items[0]
+            tag = _item_tag(c, default_short=False)
+            label = c.get("condition_label") or c.get("condition")
+        return f"{tag} {c.get('name') or c.get('code')} {label} 提醒"
+
+    short_n = 0
+    long_n = 0
+    for c in watch_items:
+        if accounts_mod.normalize_account(
+                c.get("account"), default=accounts_mod.ACCOUNT_SHORT) == accounts_mod.ACCOUNT_LONG:
+            long_n += 1
+        else:
+            short_n += 1
+    for c in pos_items:
+        if accounts_mod.normalize_account(c.get("account")) == accounts_mod.ACCOUNT_LONG:
+            long_n += 1
+        else:
+            short_n += 1
+    acc_parts = []
+    if short_n:
+        acc_parts.append(f"[短]{short_n}")
+    if long_n:
+        acc_parts.append(f"[长]{long_n}")
     parts = []
     if watch_items:
         parts.append(f"买点 {len(watch_items)}")
     if pos_items:
         parts.append(f"卖点 {len(pos_items)}")
-    return f"盘中提醒 {total} 条（{' / '.join(parts)}）"
+    mid = " ".join(acc_parts) if acc_parts else ""
+    kind = " / ".join(parts)
+    if mid and kind:
+        return f"盘中提醒 {total} 条（{mid}｜{kind}）"
+    if mid:
+        return f"盘中提醒 {total} 条（{mid}）"
+    return f"盘中提醒 {total} 条（{kind}）"
 
 
 def _alert_digest_body(watch_items: List[dict], pos_items: List[dict]) -> str:
