@@ -124,8 +124,8 @@ CLI / review / weekly 只读展示（不自动改任何门槛）
 | `outcomes.sample_rejects.nearmiss_rate` | `1.0` | 第4步近失补充抽样率（与 scan_details 去重） |
 | `market.index_secid` | `1.000001` | 相对收益基准（默认上证） |
 | `followthrough.min_samples` | `20` | 分桶显示/单调性判断的最小样本 |
-| `alert.position_fallback_stop` | `true` | 缺止损时是否用默认止损兜底 |
-| `position.fallback_sl_pct` | `3.0` | 兜底止损百分比（只用于提醒） |
+| `alert.position_fallback_stop` | `true` | 缺止损时是否用默认止损兜底（仅明确短线；长线/账户缺失不套用） |
+| `position.fallback_sl_pct` | `3.0` | 兜底止损百分比（只用于明确短线的提醒） |
 | `alert.position_stop_realert_min` | `30` | 显式止损复提醒间隔；兜底止损不参与 |
 | `alert.position_target_realert_min` | `30` | 止盈复提醒间隔（与止损共用冷却；菜单栏已读同步） |
 | `alert.short.position_stop_realert_min` / `.position_target_realert_min` | 继承全局 | 短线按账户覆盖（不设即用上面的全局值） |

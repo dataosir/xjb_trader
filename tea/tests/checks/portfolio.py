@@ -422,6 +422,23 @@ def check_account_stops(t: "Suite", cfg: "Config") -> None:
         t.ok("长线缺止损标记 missing", lv.get("missing_stop") is True)
         t.ok("长线无 stop_fallback", lv.get("stop_fallback") is False)
 
+        # 账户缺失不套短线 3% 兜底（避免未打标的长线被误报止损）
+        bare_unknown = {"code": "600906", "name": "未标账户", "account": None,
+                        "entry": 10.0, "shares": 100, "stop": None, "target": None,
+                        "sl_pct": None, "tp_pct": None}
+        lv_u = pos_alert.exit_levels(bare_unknown, c)
+        t.eq("未标账户不套 3% 兜底", lv_u.get("stop"), None)
+        t.ok("未标账户无 stop_fallback", lv_u.get("stop_fallback") is False)
+        t.ok("未标账户标 missing", lv_u.get("missing_stop") is True)
+        # 明确短线仍按 3% 兜底
+        lv_s = pos_alert.exit_levels(
+            {"code": "600907", "name": "短线缺止损", "account": "short",
+             "entry": 10.0, "shares": 100, "stop": None, "target": None,
+             "sl_pct": None, "tp_pct": None}, c)
+        t.eq("明确短线仍 3% 兜底", lv_s.get("stop"),
+             utils.round_price_down(10.0 * (1.0 - 3.0 / 100.0), "600907"))
+        t.ok("明确短线标记兜底", lv_s.get("stop_fallback") is True)
+
         # 改标 + 套模板
         portfolio.add_manual_position("600904", "待改标", 100, 20.0, c,
                                       sl_pct=6.0, tp_pct=15.0,

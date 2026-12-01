@@ -181,11 +181,12 @@ def mark_alert_sent(date: str, code: str, condition: str, cfg: Optional[Config] 
 def exit_levels(pos: dict, cfg: Optional[Config] = None) -> Dict[str, object]:
     """取持仓的止损/止盈价；缺失时按成本与百分点反推。
 
-    短线：仍可用 position.fallback_sl_pct 兜底。
-    长线：不用短线 3% 兜底；缺止损则 missing，不强行估线发提醒。
+    明确短线：可用 position.fallback_sl_pct 兜底。
+    长线/账户缺失：不用短线 3% 兜底；缺止损则 missing，不强行估线发提醒。
     """
     cfg = cfg or load_config()
     code = str(pos.get("code") or "")
+    raw_account = str(pos.get("account") or "").strip().lower()
     account = accounts_mod.normalize_account(pos.get("account"))
     entry = float(pos.get("entry") or 0.0)
     stop = pos.get("stop")
@@ -203,7 +204,10 @@ def exit_levels(pos: dict, cfg: Optional[Config] = None) -> Dict[str, object]:
         target_basis = f"成本×{float(tp_pct):g}%"
 
     stop_fallback = False
-    if (stop is None and entry > 0 and account == accounts_mod.ACCOUNT_SHORT
+    # 兜底止损只给「明确标为短线」的仓；账户缺失/未知不套 3%，
+    # 否则未打标的长线会被当成短线误报「止损触发」。
+    if (stop is None and entry > 0
+            and raw_account == accounts_mod.ACCOUNT_SHORT
             and cfg.get("alert.position_fallback_stop", True)):
         fallback = float(cfg.get("position.fallback_sl_pct", 3.0))
         stop = utils.round_price_down(entry * (1.0 - fallback / 100.0), code)

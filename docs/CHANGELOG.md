@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### 修复 · 兜底止损只给明确短线 + 清理旧长线 3% 记录（2026-12-01）
+
+- **逻辑**：`exit_levels` 的 3% 兜底止损仅对**明确 `account=short`** 生效；账户缺失/未知不再默认按短线套 3%，避免未打标的长线被误报「止损触发」
+- **数据**：清掉今日 `600111`/`601899`（改 long 前按 3% 兜底生成的）旧卖点/已读/发送记录；菜单「今日已读」不再显示「长线 3%」
+- **自测**：新增「未标账户不套 3%、明确短线仍兜底」断言；全量自测通过
+
 ### 修复 · 行情抓取全部失败（2026-12-01：urllib 回退分支传错 context）
 
 - **根因**：`python3` 升到 Homebrew 3.15.2 后无 `requests`，`Fetcher` 回退到 urllib 分支；该分支把只属于 `urlopen()` 的 `context=` 传给 `OpenerDirector.open()`，全部请求 `TypeError: unexpected keyword argument 'context'`
