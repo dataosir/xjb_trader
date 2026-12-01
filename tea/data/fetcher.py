@@ -489,12 +489,16 @@ class Fetcher:
                 return resp.content.decode(encoding, errors="replace")
             return resp.text
         req = urllib.request.Request(full_url, headers=headers)
+        handlers: list = []
         if proxy:
-            handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
-        elif self.use_env_proxy:
-            handler = None  # 用默认 opener，读环境变量里的代理
-        else:
-            handler = urllib.request.ProxyHandler({})  # 空字典＝显式禁用代理，别读环境变量
-        opener = urllib.request.build_opener(handler) if handler is not None else urllib.request.build_opener()
-        with opener.open(req, timeout=self.effective_timeout, context=self._ssl_ctx) as r:
+            handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        elif not self.use_env_proxy:
+            # 空字典＝显式禁用代理，别读环境变量
+            handlers.append(urllib.request.ProxyHandler({}))
+        # use_env_proxy 时留空，由默认 opener 读环境变量代理
+        handlers.append(urllib.request.HTTPSHandler(context=self._ssl_ctx))
+        opener = urllib.request.build_opener(*handlers)
+        # OpenerDirector.open 不接受 context（那是 urlopen 的参数），
+        # SSL 上下文改由上面的 HTTPSHandler 承载。
+        with opener.open(req, timeout=self.effective_timeout) as r:
             return r.read().decode(encoding or "utf-8", "replace")

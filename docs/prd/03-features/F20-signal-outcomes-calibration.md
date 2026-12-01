@@ -127,6 +127,9 @@ CLI / review / weekly 只读展示（不自动改任何门槛）
 | `alert.position_fallback_stop` | `true` | 缺止损时是否用默认止损兜底 |
 | `position.fallback_sl_pct` | `3.0` | 兜底止损百分比（只用于提醒） |
 | `alert.position_stop_realert_min` | `30` | 显式止损复提醒间隔；兜底止损不参与 |
+| `alert.position_target_realert_min` | `30` | 止盈复提醒间隔（与止损共用冷却；菜单栏已读同步） |
+| `alert.short.position_stop_realert_min` / `.position_target_realert_min` | 继承全局 | 短线按账户覆盖（不设即用上面的全局值） |
+| `alert.long.position_stop_realert_min` / `.position_target_realert_min` | `0` | 长线按账户覆盖；默认 0 = 不重复，已读后当天不再恢复 |
 
 ## 6. 代码锚点
 

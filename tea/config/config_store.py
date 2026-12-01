@@ -812,8 +812,8 @@ DEFAULTS: Dict[str, Any] = {
         # 止损持续触发时的复提醒间隔（分钟）；0 = 当天只提醒一次
         # 菜单栏止损「已读」也按此冷却：满 N 分钟仍触发会自动恢复未读
         "position_stop_realert_min": 30,
-        # 止盈默认不再复提醒，避免同一价位反复发信
-        "position_target_realert_min": 0,
+        # 止盈同样按此冷却复提醒（短线默认 30 分钟；可在账户块覆盖为 0）
+        "position_target_realert_min": 30,
         # 距止损预警带：现价进入止损线上方 N% 内只进菜单栏，不发邮件
         "position_near_stop_enabled": True,
         "position_near_stop_pct": 1.0,
@@ -821,6 +821,9 @@ DEFAULTS: Dict[str, Any] = {
         "long": {
             "exit_enabled": False,
             "near_stop_enabled": False,
+            # 长线卖点不重复：止损/止盈均为 0，已读后当天不再自动恢复
+            "position_stop_realert_min": 0,
+            "position_target_realert_min": 0,
         },
         # 空列表 = 自动推断：各 notify.* 通道 enabled 且配置齐全即参与
         "channels": [],

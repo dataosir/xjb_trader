@@ -29,8 +29,7 @@ macOS 菜单栏图标。距离止损线 **1%**（可配）以内、但还没真�
   没空盯盘时，面板显示上次行情快照时间；点「刷新持仓行情」才联网更新，App 自身不自动取数。
 - 没空处理时先留着；处理完（或确认只是一次插针）在菜单里点「标记已读」，计数清零。
   若之后条件回稳、再重新满足，会视为新一波自动取消已读并再次提醒；持续满足不会反复打扰。
-- 止损提醒被标记已读后，若价格一直低于止损线，满 30 分钟（`alert.position_stop_realert_min`）
-  会自动恢复未读并重新计数，避免真破位被自己静音；止盈仍保持当天只提醒一次。
+- 止损/止盈提醒被标记已读后，若价格持续触发，满对应间隔分钟会自动恢复未读并重新计数，避免真破位/真到位被自己静音。短线默认各 `alert.position_stop_realert_min` / `alert.position_target_realert_min` = 30；长线按账户覆盖 `alert.long.*` 默认 0 = 不重复。
 - 当天条件不再满足后记录仍保留（标记「已回稳 / 条件已不满足」），避免「弹过但没记住是哪只」。
 - 点「标记已读」后仍想回看刚才卖的是哪只：菜单「历史记录（今日已读 N）」按买卖分节列出当天已读条目，
   含现价、挂单价、止损止盈等原始触发明细；跨日随 feed 清理，不长期堆积。
@@ -148,9 +147,11 @@ macOS 菜单栏 App（每 10s / 打开菜单时读取）→ 红色计数 + 分�
    记录保留到已读或跨日。买卖 key 含 condition，可同时存在。
 4. 已读只隐藏当前这一波：`active` 由 True→False 后再回到 True 时自动撤销已读并重新计数；
    持续满足不会重复提醒。跨日时已读与旧条目一起失效/清理。
-   例外（止损冷却）：`kind=sell` 且 `condition=stop_loss` 的条目被已读后，若下一轮扫描仍触发，
-   满 `alert.position_stop_realert_min` 分钟（默认 30）自动移除该 key 的已读并恢复计数；
-   该键为 0 时不自动恢复（当天一次）。止盈不参与冷却。旧 ack 文件没有 `key_times` 的条目
+   例外（卖点冷却）：`condition=stop_loss` 或 `take_profit` 的条目被已读后，若下一轮扫描仍触发，
+   满对应间隔分钟自动移除该 key 的已读并恢复计数。间隔按账户取：
+   短线默认 `alert.position_stop_realert_min` / `alert.position_target_realert_min` = 30；
+   长线用 `alert.long.*` 覆盖，默认 0 = 不重复。任一键为 0 即该账户该类卖点不自动恢复。
+   兜底止损（`stop_fallback`）不参与冷却。旧 ack 文件没有 `key_times` 的条目
    不会自动恢复，避免升级后突然冒出历史已读。`stop_near` 预警条目不参与该冷却：
    已读后若仍在预警带内保持隐藏，直到离开预警带或转为真正的 `stop_loss`。
 5. `alert.feed_include_buy=false` 时买点不进入 feed（仍参与扫描/发信），已有买点下一轮转 `active=False`。
@@ -184,6 +185,8 @@ macOS 菜单栏 App（每 10s / 打开菜单时读取）→ 红色计数 + 分�
 | `alert.position_near_stop_enabled` | `true` | 是否把「距止损 1% 内」写入菜单栏止损预警（不影响卖点/邮件） |
 | `alert.position_near_stop_pct` | `1.0` | 预警带宽度（%）：现价 ≤ 止损×(1+pct%) 且未破线时预警；0 = 关闭 |
 | `alert.position_stop_realert_min` | `30` | 止损复提醒间隔；同时作为菜单止损已读冷却（0 = 当天不自动恢复） |
+| `alert.position_target_realert_min` | `30` | 止盈复提醒间隔；同时作为菜单止盈已读冷却（0 = 当天不自动恢复） |
+| `alert.long.position_stop_realert_min` / `alert.long.position_target_realert_min` | `0` | 长线按账户覆盖；0 = 不重复，已读后当天不再恢复 |
 | `alert.report_history_days` | `90` | 报表按日快照保留天数 |
 | `alert.report_max_items` | `12` | 单份报告最多列出的触发明细条数 |
 | `paths.alert_feed_file` | `alert_feed.json` | 盘中提醒数据文件（data/ 下） |

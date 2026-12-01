@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 修复 · 行情抓取全部失败（2026-12-01：urllib 回退分支传错 context）
+
+- **根因**：`python3` 升到 Homebrew 3.15.2 后无 `requests`，`Fetcher` 回退到 urllib 分支；该分支把只属于 `urlopen()` 的 `context=` 传给 `OpenerDirector.open()`，全部请求 `TypeError: unexpected keyword argument 'context'`
+- **修复**：`tea/data/fetcher.py` 改为用 `HTTPSHandler(context=ssl_ctx)` 承载 SSL 上下文，`opener.open(req, timeout=...)` 不再传 `context`；代理/环境变量代理逻辑不变
+- **验证**：无 `requests` 环境下腾讯行情正常解析（GBK 中文正确）；全量自测通过
+
+### 提醒 · 止盈复提醒 + 按账户取间隔（2026-12-01：长线不重复）
+
+- **邮件**：止盈触发与止损一样按间隔复提醒，不再整天只发一次
+- **间隔**：新增按账户覆盖 `alert.<short|long>.<tail>`；短线默认 30 分钟，长线 `alert.long.*` 默认 0 = 不重复
+- **菜单栏**：卖点冷却从「仅止损」扩到「止损+止盈」，并读同一套按账户间隔；`stop_near`/兜底止损仍不参与
+- **配置**：`alert.position_target_realert_min` 默认 0 → 30；DEFAULTS 增加 `alert.long.position_stop/target_realert_min=0`
+- **自测**：新增 `check_account_realert`；更新 `check_alert_feed` 止盈冷却/长线不重复；1562/1562
+
 ### 观察 · 长线账户只读汇总（2026-12-01：不改闸）
 
 - **模块**：`tea/analysis/long_book.py` — 未平仓 MAE/MFE/水下天数/触及止损锚；已平仓按 `account=long` 过滤

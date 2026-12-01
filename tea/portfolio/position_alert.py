@@ -74,16 +74,32 @@ def is_alert_sent(date: str, code: str, condition: str, cfg: Optional[Config] = 
     return False
 
 
-def realert_minutes(condition: str, cfg: Optional[Config] = None) -> float:
-    """该条件的复提醒间隔（分钟）；配置缺失或非法按 0 处理。"""
+def realert_minutes(condition: str, cfg: Optional[Config] = None,
+                    account: Optional[str] = None) -> float:
+    """该条件对该账户的复提醒间隔（分钟）；缺失或非法按 0 处理。
+
+    先读按账户覆盖 ``alert.<short|long>.<tail>``（如
+    ``alert.long.position_stop_realert_min``），未设置再回落全局
+    ``alert.<tail>``；显式 0 表示不复提醒（长线默认不重复）。
+    """
     cfg = cfg or load_config()
     key = REALERT_KEYS.get(condition)
     if not key:
         return 0.0
-    try:
-        return max(0.0, float(cfg.get(key, 0) or 0))
-    except (TypeError, ValueError):
-        return 0.0
+    keys = [key]
+    if account is not None:
+        acc = accounts_mod.normalize_account(account)
+        tail = key.split(".", 1)[1]
+        keys.insert(0, f"alert.{acc}.{tail}")
+    for k in keys:
+        raw = cfg.get(k)
+        if raw is None:
+            continue
+        try:
+            return max(0.0, float(raw or 0))
+        except (TypeError, ValueError):
+            return 0.0
+    return 0.0
 
 
 def data_warning_sent(date: str, cfg: Optional[Config] = None) -> bool:
@@ -126,7 +142,7 @@ def should_alert(date: str, code: str, condition: str, cfg: Optional[Config] = N
         return True
     if fallback:
         return False
-    minutes = realert_minutes(condition, cfg)
+    minutes = realert_minutes(condition, cfg, account=account)
     if minutes <= 0:
         return False
     try:

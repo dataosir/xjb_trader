@@ -210,7 +210,7 @@ def check_alert_feed(t: Suite, cfg: Config) -> None:
     t.ok("旧买点已清理", all(r.get("code") != "600300"
                           for r in feed5.get("items") or []))
 
-    # ---- 止损已读冷却：满 30 分钟仍触发则恢复未读；止盈保持当天已读
+    # ---- 止损/止盈共用已读冷却：满 30 分钟仍触发则恢复未读（短线默认 30）
     for path in (af.feed_path(cfg), af.ack_path(cfg)):
         if os.path.exists(path):
             os.remove(path)
@@ -218,8 +218,8 @@ def check_alert_feed(t: Suite, cfg: Config) -> None:
     target_cand = dict(_cand(code="600400", name="测试止盈", price=11.2),
                        condition=af.CONDITION_TARGET,
                        condition_label="止盈触发")
-    af.update(cfg, [_cand(code="600210", price=9.5), target_cand],
-              scan=_scan(cool0), now=cool0,
+    cool_feed = [_cand(code="600210", price=9.5), target_cand]
+    af.update(cfg, cool_feed, scan=_scan(cool0), now=cool0,
               buy_candidates=[], buy_scan=_buy_scan(cool0))
     keys = {r["code"]: r["key"] for r in af.load_feed(cfg).get("items") or []}
     af.ack(cfg, keys=list(keys.values()), now=cool0)
@@ -229,38 +229,60 @@ def check_alert_feed(t: Suite, cfg: Config) -> None:
              for code in ("600210", "600400")))
 
     t29 = cool0 + _dt.timedelta(minutes=29)
-    af.update(cfg, [_cand(code="600210", price=9.5), target_cand],
-              scan=_scan(t29), now=t29,
+    af.update(cfg, cool_feed, scan=_scan(t29), now=t29,
               buy_candidates=[], buy_scan=_buy_scan(t29))
-    t.eq("不满 30 分钟止损仍隐藏", len(af.visible_items(cfg=cfg)), 0)
+    t.eq("不满 30 分钟仍隐藏", len(af.visible_items(cfg=cfg)), 0)
 
     t31 = cool0 + _dt.timedelta(minutes=31)
-    af.update(cfg, [_cand(code="600210", price=9.5), target_cand],
-              scan=_scan(t31), now=t31,
+    af.update(cfg, cool_feed, scan=_scan(t31), now=t31,
               buy_candidates=[], buy_scan=_buy_scan(t31))
-    vis = af.visible_items(cfg=cfg)
-    t.eq("满 30 分钟止损恢复未读", len(vis), 1)
-    t.eq("恢复的是止损条目", vis[0].get("code") if vis else "", "600210")
-    hist = af.acked_items(cfg=cfg)
-    t.eq("止盈保持当天已读", len(hist), 1)
-    t.eq("止盈留在历史记录", hist[0].get("code") if hist else "", "600400")
+    codes = {r.get("code") for r in af.visible_items(cfg=cfg)}
+    t.eq("满 30 分钟止损/止盈均恢复未读", len(codes), 2)
+    t.ok("恢复含止损与止盈", "600210" in codes and "600400" in codes)
+    t.eq("恢复后历史记录清空", len(af.acked_items(cfg=cfg)), 0)
     t.ok("止损已从 ack 集合移除",
          keys["600210"] not in af.load_ack(cfg).get("keys", []))
-    t.ok("止盈时间戳保留",
-         keys["600400"] in af.load_ack(cfg).get("key_times", {}))
+    t.ok("止盈已从 ack 集合移除",
+         keys["600400"] not in af.load_ack(cfg).get("keys", []))
 
-    # ---- 冷却到期但条件已回稳：不恢复；再次触发按新一波处理
-    af.ack(cfg, keys=[keys["600210"]], now=t31)
-    t62 = t31 + _dt.timedelta(minutes=31)
-    af.update(cfg, [target_cand], scan=_scan(t62), now=t62,
-              buy_candidates=[], buy_scan=_buy_scan(t62))
+    # ---- 长线默认不重复：止盈已读后满 30 分钟仍保持已读
+    long_cand = dict(_cand(code="600600", name="长线止盈", price=11.2,
+                           account="long"),
+                     condition=af.CONDITION_TARGET,
+                     condition_label="止盈触发")
+    long_feed = cool_feed + [long_cand]
+    af.update(cfg, long_feed, scan=_scan(t31), now=t31,
+              buy_candidates=[], buy_scan=_buy_scan(t31))
+    long_key = next(r["key"] for r in af.load_feed(cfg).get("items") or []
+                    if r.get("code") == "600600")
+    af.ack(cfg, keys=[long_key], now=t31)
+    t35 = t31 + _dt.timedelta(minutes=35)
+    af.update(cfg, long_feed, scan=_scan(t35), now=t35,
+              buy_candidates=[], buy_scan=_buy_scan(t35))
+    t.ok("长线止盈已读后不自动恢复",
+         "600600" not in {r.get("code") for r in af.visible_items(cfg=cfg)})
+    t.ok("长线止盈留在历史记录",
+         any(r.get("code") == "600600" for r in af.acked_items(cfg=cfg)))
+
+    # ---- 冷却到期但条件已回稳：不恢复
+    for path in (af.feed_path(cfg), af.ack_path(cfg)):
+        if os.path.exists(path):
+            os.remove(path)
+    rb0 = t35 + _dt.timedelta(minutes=1)
+    af.update(cfg, [_cand(code="600210", price=9.5)], scan=_scan(rb0), now=rb0,
+              buy_candidates=[], buy_scan=_buy_scan(rb0))
+    rb_key = af.load_feed(cfg)["items"][0]["key"]
+    af.ack(cfg, keys=[rb_key], now=rb0)
+    rb_later = rb0 + _dt.timedelta(minutes=31)
+    af.update(cfg, [], scan=_scan(rb_later), now=rb_later,
+              buy_candidates=[], buy_scan=_buy_scan(rb_later))
     t.eq("条件回稳不自动恢复", len(af.visible_items(cfg=cfg)), 0)
 
     # ---- 兜底止损（未录止损）：已读后不参与 30 分钟冷却，避免整天刷屏
     for path in (af.feed_path(cfg), af.ack_path(cfg)):
         if os.path.exists(path):
             os.remove(path)
-    fb0 = t62 + _dt.timedelta(minutes=1)
+    fb0 = rb_later + _dt.timedelta(minutes=1)
     fb_cand = dict(_cand(code="600410", price=9.2), stop_fallback=True)
     af.update(cfg, [fb_cand], scan=_scan(fb0), now=fb0,
               buy_candidates=[], buy_scan=_buy_scan(fb0))
@@ -277,7 +299,7 @@ def check_alert_feed(t: Suite, cfg: Config) -> None:
     for path in (af.feed_path(cfg), af.ack_path(cfg)):
         if os.path.exists(path):
             os.remove(path)
-    near0 = t62 + _dt.timedelta(minutes=2)
+    near0 = rb_later + _dt.timedelta(minutes=2)
     near_cand = dict(_cand(code="600500", name="测试预警", price=9.65),
                      condition=af.CONDITION_NEAR_STOP,
                      condition_label="接近止损",

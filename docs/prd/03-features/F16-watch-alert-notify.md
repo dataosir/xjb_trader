@@ -20,7 +20,7 @@
 - 同一标的同一交易日只提醒一次（防刷屏）；次日可再次提醒。  
 - 一轮扫描有多只同时触线 → 只收一封摘要，正文分买点/卖点逐条列出。  
 - 按观察提醒买入后，持仓现价跌破止损 → 邮件「止损触发」，正文含成本/现价/浮亏/止损价，提示手动 `tea close`。  
-- 持仓触及止盈 → 邮件「止盈触发」；止损与止盈按不同条件分别去重（同日各最多一封）。止损还支持持续触发复提醒（`alert.position_stop_realert_min`，默认 30 分钟；0 = 当天只发一次）。  
+- 持仓触及止盈 → 邮件「止盈触发」；止损与止盈按不同条件分别去重（同日各最多一封）。止损与止盈都支持持续触发复提醒（`alert.position_stop_realert_min` / `alert.position_target_realert_min`，短线默认各 30 分钟；长线用 `alert.long.*` 覆盖，默认 0 = 不复提醒）。  
 - 手动录入的持仓没写止损/止盈时，止损按 `position.fallback_sl_pct`（默认 3%）兜底，并在正文标注「默认止损」；关闭兜底则跳过并记入 `missing_levels`。  
 - 持仓缺实际止损/止盈时，`pos` 与盘中扫描每天提示一次补录；兜底止损每天最多提醒一次，不参与 30 分钟复提醒。  
 
@@ -41,7 +41,7 @@
   - 同一根行情同时越线按**止损优先**，与 `followthrough._simulate_exit` 保守口径一致  
 - 邮件通知：SMTP（标准库 `smtplib`），收件人/发件人/SMTP 均在配置；**单轮买点+卖点合并为一封摘要**（单条时主题直说标的与条件，多条时含条数与小节）
 - 邮箱引导：`tea setup-email`（163 授权码步骤说明 + 测试邮件）；`tea setup-email --test` 仅测连通  
-- 去重状态：`data/watch_alert_state.json`（买点）与 `data/position_alert_state.json`（卖点），均按 `(date, code, condition)` 记录已发；卖点记录带 `sent_at`，**显式**止损超过复提醒间隔（`alert.position_stop_realert_min`）会再次发送并刷新时间；兜底止损（`stop_fallback=true`）每天最多一次  
+- 去重状态：`data/watch_alert_state.json`（买点）与 `data/position_alert_state.json`（卖点），均按 `(date, code, condition, account)` 记录已发；卖点记录带 `sent_at`，**显式**止损/止盈超过对应复提醒间隔（`alert.position_stop_realert_min` / `alert.position_target_realert_min`，按账户可覆盖）会再次发送并刷新时间；兜底止损（`stop_fallback=true`）每天最多一次  
 - 持仓数据健康：缺实际止损/止盈时，`pos` 标记 `⚠缺止损/止盈`；`watch-alert` 每天首次发现输出一次可见警告并记录 `position_alert_state.data_warning_date`，不重复刷屏  
 - 时段守卫：非交易日 / 非盘中（`timing.session_*`）→ 退出 0，不发信、不打行情（或仅打日志一行 skip）  
 - 结构化日志：`logs/tea.log` 记 `tea.alert` 扫描摘要  
@@ -101,7 +101,8 @@ notify.send_alert → 逐条更新 state → 写 tea.log
 | `alert.require_no_hard_veto` | `true` | pullback 模式下仍要求无硬否决 |
 | `alert.dedupe_per_day` | `true` | 同 code 同日同条件只发一封（买点/止损/止盈各自去重） |
 | `alert.position_stop_realert_min` | `30` | 止损持续触发复提醒间隔（分钟）；0 = 当天只发一次 |
-| `alert.position_target_realert_min` | `0` | 止盈复提醒间隔（分钟）；默认 0 = 当天只发一次 |
+| `alert.position_target_realert_min` | `30` | 止盈持续触发复提醒间隔（分钟）；0 = 当天只发一次 |
+| `alert.short.*` / `alert.long.*` | 见上 | 按账户覆盖止损/止盈复提醒间隔；长线默认 0 = 不复提醒 |
 | `alert.position_exit_enabled` | `true` | 是否扫描持仓卖点（观察池空也扫） |
 | `alert.position_fallback_stop` | `true` | 持仓没录止损时是否按默认止损兜底 |
 | `position.fallback_sl_pct` | `3.0` | 默认止损百分比（兜底用） |

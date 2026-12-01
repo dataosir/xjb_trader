@@ -202,13 +202,17 @@ def _acked_keys(cfg: Config, today: str) -> set:
     return _ack_entries(cfg, today)[0]
 
 
-def stop_ack_cooldown_minutes(cfg: Optional[Config] = None) -> float:
-    """止损已读冷却：与邮件复提醒共用 ``alert.position_stop_realert_min``。"""
-    cfg = cfg or load_config()
-    try:
-        return max(0.0, float(cfg.get("alert.position_stop_realert_min", 30) or 0))
-    except (TypeError, ValueError):
+def ack_cooldown_minutes(condition: str, cfg: Optional[Config] = None,
+                         account: Optional[str] = None) -> float:
+    """卖点已读冷却：与邮件复提醒共用同一套按条件/按账户解析。
+
+    仅止损/止盈参与冷却（接近止损不重复）；长线默认 0 = 不复提醒。
+    """
+    if condition not in (CONDITION_STOP, CONDITION_TARGET):
         return 0.0
+    from tea.portfolio import position_alert
+
+    return position_alert.realert_minutes(condition, cfg, account=account)
 
 
 def _ack_age_minutes(stamp: Optional[str], now: _dt.datetime) -> Optional[float]:
@@ -525,7 +529,6 @@ def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None
             acked.add(new_key)
             if legacy in ack_times and new_key not in ack_times:
                 ack_times[new_key] = ack_times[legacy]
-    cooldown = stop_ack_cooldown_minutes(cfg)
     reopened = []
     for key, rec in items.items():
         if key not in acked:
@@ -533,12 +536,15 @@ def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None
         prev = previous.get(key)
         new_wave = (prev is not None and not prev.get("active", True)
                     and rec.get("active"))
-        # 止损已读冷却：标记满 N 分钟且本轮仍触发（仍低于止损线）→ 恢复未读；
-        # 止盈不参与，保持当天一次。旧 ack 文件缺时间戳时不自动恢复。
+        # 止损/止盈已读冷却：标记满 N 分钟且本轮仍触发 → 恢复未读；
+        # 按账户取间隔（短线默认 30，长线默认 0 不重复）；接近止损不参与，
+        # 兜底止损不参与，旧 ack 文件缺时间戳时不自动恢复。
+        cond = str(rec.get("condition") or "")
+        cooldown = ack_cooldown_minutes(cond, cfg, account=rec.get("account"))
         aged = _ack_age_minutes(ack_times.get(key), now)
         expired = (cooldown > 0 and rec.get("active") is True
                    and rec.get("kind") == KIND_SELL
-                   and rec.get("condition") == CONDITION_STOP
+                   and cond in (CONDITION_STOP, CONDITION_TARGET)
                    and not rec.get("stop_fallback")
                    and aged is not None and aged >= cooldown)
         if new_wave or expired:

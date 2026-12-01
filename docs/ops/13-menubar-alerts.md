@@ -177,8 +177,10 @@ tea alert-feed --ack-all
 菜单里点「标记已读」会写 `alert_feed_ack.json`，下次读取即从 CLI/菜单/`menubar status`
 一起消失；同一天再次 `--test` / `--test-buy` 会重新出现（自检专用）。
 已读只隐藏当前这一波：条件回稳后再次满足会自动取消已读并重新计数；持续满足不会反复提醒。
-**止损例外**：标记已读后若下一轮扫描仍低于止损线，满 `alert.position_stop_realert_min`
-分钟（默认 30）会自动恢复未读并重新计数；止盈保持当天一次。该键设为 0 时止损也不自动恢复。
+**止损/止盈冷却**：标记已读后若下一轮扫描仍触发，满对应间隔分钟会自动恢复未读并重新计数。
+间隔按账户取：短线默认 `alert.position_stop_realert_min` / `alert.position_target_realert_min`
+各 30 分钟；长线可用 `alert.long.*` 覆盖（默认 0 = 不重复，读掉后当天不再恢复）。
+任一键设为 0 即该账户该类卖点不自动恢复。
 黄色止损预警不参与冷却：已读后仍在带内保持隐藏，离开预警带即消失，真破线转红色止损。
 旧版 ack 文件没有 `key_times` 的条目不会自动恢复，避免升级后突然冒出历史已读。
 已读条目不会丢：菜单「历史记录（今日已读 N）」可按卖点/买点回看当天明细，只保留当天，
@@ -228,7 +230,7 @@ tea alert-feed --ack-all
 | 清仓后卖点提醒还在 | 当天卖点按 key 已读；若条件仍满足但属新一波，下轮可能重新出现；先确认 `capital_state.json` 已无该持仓 |
 | 旧 App 记录了持仓但面板股数不变 | 旧 App 未传 `--capital/--holdings`；重装并确认 `plutil -p ~/Library/LaunchAgents/com.tea.alertbar.plist` 含这两个参数 |
 | 已读后 CLI 仍显示 | 确认 CLI 与 App 用同一 `TEA_HOME`；`tea menubar status` 与 `tea alert-feed` 应一致 |
-| 止损已读一会儿又变红 | 冷却机制生效：满 `alert.position_stop_realert_min`（默认 30 分钟）仍低于止损线即恢复；不需要可设 0 |
+| 止损/止盈已读一会儿又变红 | 冷却机制生效：短线满 `alert.{position_stop,position_target}_realert_min`（默认各 30 分钟）仍触发即恢复；长线默认 0 不恢复；不需要可设 0 |
 | 接近止损但没有黄色预警 | 确认 `alert.position_near_stop_enabled=true` 且 `pct>0`；预警只在**未破线**时出现，已破线直接是红色卖点 |
 | 预警已读后一直不回来 | 仍在预警带内会保持隐藏；价格离开带后再次进入才会重新提醒，破线则按止损卖点处理 |
 | 想看刚标记已读的提醒 | 菜单「历史记录」或 `tea alert-feed --history`；只保留当天，跨日不可追回 |

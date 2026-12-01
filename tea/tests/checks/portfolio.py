@@ -1,6 +1,7 @@
 """实盘买入登记 selftest：加仓加权 / 覆盖 / 金额折股 / 提醒与观察池同步。"""
 from __future__ import annotations
 
+import datetime as _dt
 import os
 import tempfile
 from typing import TYPE_CHECKING
@@ -559,6 +560,57 @@ def check_account_stops(t: "Suite", cfg: "Config") -> None:
         }])
         t.ok("多条主题含[短]", "[短]" in sub2)
         t.ok("多条主题含[长]", "[长]" in sub2)
+    finally:
+        if old_home is None:
+            os.environ.pop("TEA_HOME", None)
+        else:
+            os.environ["TEA_HOME"] = old_home
+
+
+def check_account_realert(t: "Suite", cfg: "Config") -> None:
+    """双账户：止损/止盈复提醒按账户取间隔（短线默认 30，长线默认 0）。"""
+    t.head("持仓 · 双账户卖点复提醒间隔")
+    from tea.config.config_store import Config
+    from tea.portfolio import position_alert as pa
+
+    old_home = os.environ.get("TEA_HOME")
+    home = tempfile.mkdtemp(prefix="tea_account_realert_")
+    os.environ["TEA_HOME"] = home
+    try:
+        c = Config({}, path=os.path.join(home, "tea_config.json"))
+        day = "2026-01-01"
+
+        def _check(code: str, cond: str, account: str,
+                   wait_min: float, expect: bool) -> None:
+            t0 = utils.now()
+            pa.mark_alert_sent(day, code, cond, c, account=account)
+            later = t0 + _dt.timedelta(minutes=wait_min)
+            got = pa.should_alert(day, code, cond, c, now=later,
+                                  account=account)
+            t.eq(f"{account} {cond} @{wait_min:g}m 复提醒={expect}", got, expect)
+
+        # 短线止损/止盈：默认 30 分钟复提醒
+        _check("600001", pa.CONDITION_STOP, "short", 29, False)
+        _check("600001", pa.CONDITION_STOP, "short", 31, True)
+        _check("600002", pa.CONDITION_TARGET, "short", 29, False)
+        _check("600002", pa.CONDITION_TARGET, "short", 31, True)
+
+        # 长线止损/止盈：默认 0，永不按间隔复提醒
+        _check("600003", pa.CONDITION_STOP, "long", 999, False)
+        _check("600004", pa.CONDITION_TARGET, "long", 999, False)
+
+        # 账户级覆盖优先于全局：长线单独开 5 分钟
+        c.data["alert"]["long"]["position_stop_realert_min"] = 5
+        _check("600005", pa.CONDITION_STOP, "long", 4, False)
+        _check("600005", pa.CONDITION_STOP, "long", 6, True)
+
+        # realert_minutes 解析：短线取全局 30，长线取覆盖，长线止盈仍 0
+        t.eq("短线止损间隔", pa.realert_minutes(
+            pa.CONDITION_STOP, c, account="short"), 30.0)
+        t.eq("长线止损覆盖间隔", pa.realert_minutes(
+            pa.CONDITION_STOP, c, account="long"), 5.0)
+        t.eq("长线止盈间隔", pa.realert_minutes(
+            pa.CONDITION_TARGET, c, account="long"), 0.0)
     finally:
         if old_home is None:
             os.environ.pop("TEA_HOME", None)

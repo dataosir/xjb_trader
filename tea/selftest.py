@@ -5126,11 +5126,13 @@ def main(verbose: bool = True, cfg: Optional[Config] = None) -> int:
         from tea.tests.checks.alert_feed import check_alert_feed
         check_alert_feed(t, c)
         from tea.tests.checks.portfolio import (check_buy_record, check_edit_position,
-                                                check_partial_close, check_account_stops)
+                                                check_partial_close, check_account_stops,
+                                                check_account_realert)
         check_buy_record(t, c)
         check_edit_position(t, c)
         check_partial_close(t, c)
         check_account_stops(t, c)
+        check_account_realert(t, c)
         from tea.tests.checks.long_book import check_long_book
         check_long_book(t, c)
         from tea.tests.checks.holdings import check_holdings
