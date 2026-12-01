@@ -244,8 +244,53 @@ def _unack_keys(cfg: Config, today: str, keys, stamp: str) -> None:
     utils.write_json(ack_path(cfg), ack)
 
 
+def _account_from_ledger(code: str, cfg: Optional[Config] = None) -> str:
+    """从账本反查账户；同码多仓时优先 short，都没有则 short。"""
+    from tea.portfolio import accounts as accounts_mod
+    from tea.portfolio import portfolio
+
+    code = utils.norm_code(code)
+    matches = portfolio.find_positions(code, cfg)
+    if not matches:
+        return accounts_mod.ACCOUNT_SHORT
+    short = next(
+        (p for p in matches
+         if accounts_mod.normalize_account(p.get("account"))
+         == accounts_mod.ACCOUNT_SHORT),
+        None,
+    )
+    if short is not None:
+        return accounts_mod.ACCOUNT_SHORT
+    return accounts_mod.normalize_account(matches[0].get("account"))
+
+
+def _normalize_sell_account(value, code: str = "",
+                            cfg: Optional[Config] = None) -> str:
+    from tea.portfolio import accounts as accounts_mod
+
+    raw = str(value or "").strip().lower()
+    if raw in accounts_mod.ACCOUNTS:
+        return raw
+    if code:
+        return _account_from_ledger(code, cfg)
+    return accounts_mod.ACCOUNT_SHORT
+
+
+def _backfill_sell_accounts(items, cfg: Optional[Config] = None) -> None:
+    """卖点/预警条目补齐 account，供菜单栏区分短长线。"""
+    for rec in items:
+        if not isinstance(rec, dict):
+            continue
+        kind = rec.get("kind") or _kind_of(rec.get("condition"))
+        if kind != KIND_SELL:
+            continue
+        rec["account"] = _normalize_sell_account(
+            rec.get("account"), str(rec.get("code") or ""), cfg)
+
+
 def _upsert(items: Dict[str, dict], today: str, cand: dict, stamp: str,
-            kind: str, default_condition: Optional[str] = None) -> None:
+            kind: str, default_condition: Optional[str] = None,
+            cfg: Optional[Config] = None) -> None:
     code = utils.norm_code(cand.get("code") or "")
     condition = str(cand.get("condition") or default_condition or "")
     if not code or not condition:
@@ -281,6 +326,10 @@ def _upsert(items: Dict[str, dict], today: str, cand: dict, stamp: str,
     for field in _COMMON_FIELDS + (_SELL_FIELDS if kind == KIND_SELL else _BUY_FIELDS):
         if values.get(field) is not None:
             rec[field] = values[field]
+    if kind == KIND_SELL:
+        # 卖点必须带账户；候选缺省时回落账本，禁止菜单栏全显示成短线
+        rec["account"] = _normalize_sell_account(
+            values.get("account") or rec.get("account"), code, cfg)
     items[key] = rec
 
 
@@ -319,13 +368,17 @@ def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None
                 manage_buy or kind == KIND_SELL) else dict(rec)
 
     for cand in candidates or []:
-        _upsert(items, today, cand, stamp, KIND_SELL)
+        _upsert(items, today, cand, stamp, KIND_SELL, cfg=cfg)
 
     if manage_buy:
         default_condition = str(
             buy_scan.get("condition") or CONDITION_PULLBACK)
         for cand in buy_candidates or []:
-            _upsert(items, today, cand, stamp, KIND_BUY, default_condition)
+            _upsert(items, today, cand, stamp, KIND_BUY, default_condition,
+                    cfg=cfg)
+
+    # 本轮未触发的旧卖点也补 account（历史条目可能缺字段）
+    _backfill_sell_accounts(items.values(), cfg)
 
     acked, ack_times = _ack_entries(cfg, today)
     cooldown = stop_ack_cooldown_minutes(cfg)
@@ -538,13 +591,16 @@ def _score_text(value) -> str:
 
 
 def _format_sell(r: dict) -> str:
+    from tea.portfolio import accounts as accounts_mod
+
     label = r.get("condition_label") or r.get("condition")
     state = "" if r.get("active", True) else " · 已回稳"
     dist = ""
     value = r.get("stop_distance_pct")
     if r.get("condition") == CONDITION_NEAR_STOP and value is not None:
         dist = f"　距止损 {float(value):+.2f}%"
-    return (f"  ● {r.get('code')} {r.get('name')} · {label}{state}"
+    tag = accounts_mod.account_label(r.get("account"))
+    return (f"  ● {tag} {r.get('code')} {r.get('name')} · {label}{state}"
             f"　现价 {utils.num(r.get('price'))}　成本 {utils.num(r.get('entry'))}"
             f"　浮动 {utils.money(r.get('pnl'))}（{utils.pct(r.get('pnl_pct'))}）"
             f"{dist}　止损 {utils.num(r.get('stop'))} / 止盈 {utils.num(r.get('target'))}"

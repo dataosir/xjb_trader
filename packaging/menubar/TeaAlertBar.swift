@@ -77,7 +77,7 @@ struct AlertItem {
     let kind: String
     let condition: String
     let conditionLabel: String
-    let account: String
+    var account: String
     let track: String
     let intraday: Double?
     let entry: Double?
@@ -126,7 +126,9 @@ struct AlertItem {
         self.condition = condition
         let label = asString(dict["condition_label"])
         self.conditionLabel = label.isEmpty ? condition : label
-        self.account = normalizeAccount(asString(dict["account"]))
+        // 缺省先留空，菜单展示前用持仓账本回填，避免旧 feed 全变成「短」
+        let rawAcc = asString(dict["account"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        self.account = rawAcc.isEmpty ? "" : normalizeAccount(rawAcc)
         self.track = asString(dict["track"])
         self.intraday = asDouble(dict["intraday"])
         self.entry = asDouble(dict["entry"])
@@ -527,21 +529,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if items.isEmpty {
             menu.addItem(disabled(feedError.isEmpty ? "今日暂无待读提醒" : ""))
         } else {
-            let warns = items.filter { $0.isNearStop }
-            let sells = items.filter { $0.kind == "sell" && !$0.isNearStop }
+            let warns = enrichedSellAlerts(items.filter { $0.isNearStop })
+            let sells = enrichedSellAlerts(items.filter { $0.kind == "sell" && !$0.isNearStop })
             let buys = items.filter { $0.kind != "sell" }
-            if !warns.isEmpty {
-                menu.addItem(section("止损预警（\(warns.count)）", color: nearStopColor))
-                for item in warns {
-                    menu.addItem(makeAlertItem(item, warning: true))
-                }
-            }
-            if !sells.isEmpty {
-                menu.addItem(disabled("卖点（\(sells.count)）"))
-                for item in sells {
-                    menu.addItem(makeAlertItem(item))
-                }
-            }
+            addAccountGroupedAlerts(
+                warns, rootTitle: "止损预警", colored: true, warning: true)
+            addAccountGroupedAlerts(
+                sells, rootTitle: "卖点", colored: false, warning: false)
             if !buys.isEmpty {
                 menu.addItem(disabled("买点（\(buys.count)）"))
                 for item in buys {
@@ -762,21 +756,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sub.addItem(disabled("今日暂无已读记录"))
             return sub
         }
-        let warns = historyItems.filter { $0.isNearStop }
-        let sells = historyItems.filter { $0.kind == "sell" && !$0.isNearStop }
+        let warns = enrichedSellAlerts(historyItems.filter { $0.isNearStop })
+        let sells = enrichedSellAlerts(historyItems.filter { $0.kind == "sell" && !$0.isNearStop })
         let buys = historyItems.filter { $0.kind != "sell" }
-        if !warns.isEmpty {
-            sub.addItem(disabled("已读止损预警（\(warns.count)）"))
-            for item in warns {
-                sub.addItem(makeAlertItem(item, history: true))
-            }
-        }
-        if !sells.isEmpty {
-            sub.addItem(disabled("卖点（\(sells.count)）"))
-            for item in sells {
-                sub.addItem(makeAlertItem(item, history: true))
-            }
-        }
+        addAccountGroupedAlerts(
+            warns, into: sub, rootTitle: "已读止损预警",
+            colored: false, warning: true, history: true)
+        addAccountGroupedAlerts(
+            sells, into: sub, rootTitle: "卖点",
+            colored: false, warning: false, history: true)
         if !buys.isEmpty {
             sub.addItem(disabled("买点（\(buys.count)）"))
             for item in buys {
@@ -786,10 +774,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return sub
     }
 
+    /// 卖点/预警：用持仓面板的 account 回填 feed 缺省字段
+    private func enrichedSellAlerts(_ alerts: [AlertItem]) -> [AlertItem] {
+        var accountByCode: [String: String] = [:]
+        for h in holdings {
+            // 同码仅一笔时直接用；双仓时若 feed 已有 account 则尊重 feed
+            if accountByCode[h.code] == nil {
+                accountByCode[h.code] = h.account
+            }
+        }
+        return alerts.map { item in
+            var copy = item
+            if copy.account.isEmpty {
+                copy.account = accountByCode[copy.code] ?? "short"
+            } else {
+                copy.account = normalizeAccount(copy.account)
+            }
+            return copy
+        }
+    }
+
+    private func addAccountGroupedAlerts(
+        _ alerts: [AlertItem], into target: NSMenu? = nil,
+        rootTitle: String, colored: Bool, warning: Bool, history: Bool = false
+    ) {
+        guard !alerts.isEmpty else { return }
+        let menuRef = target ?? menu!
+        let shortItems = alerts.filter { normalizeAccount($0.account) == "short" }
+            .sorted { $0.code < $1.code }
+        let longItems = alerts.filter { normalizeAccount($0.account) == "long" }
+            .sorted { $0.code < $1.code }
+        let mix = (shortItems.count > 0 || longItems.count > 0)
+            ? " · 短\(shortItems.count) 长\(longItems.count)" : ""
+        let header = "\(rootTitle)（\(alerts.count)）\(mix)"
+        if colored {
+            menuRef.addItem(section(header, color: nearStopColor))
+        } else {
+            menuRef.addItem(disabled(header))
+        }
+        if !shortItems.isEmpty, !longItems.isEmpty {
+            menuRef.addItem(disabled("短线"))
+        }
+        for item in shortItems {
+            menuRef.addItem(makeAlertItem(item, history: history, warning: warning))
+        }
+        if !longItems.isEmpty {
+            if !shortItems.isEmpty { menuRef.addItem(.separator()) }
+            menuRef.addItem(disabled("长线"))
+            for item in longItems {
+                menuRef.addItem(makeAlertItem(item, history: history, warning: warning))
+            }
+        }
+    }
+
     private func makeAlertItem(_ alert: AlertItem, history: Bool = false,
                                warning: Bool = false) -> NSMenuItem {
         let suffix = (alert.isTest ? "（测试）" : "") + (history ? " · 已读" : "")
-        let accPrefix = alert.kind == "sell" ? "\(accountTag(alert.account)) " : ""
+        let resolved = alert.account.isEmpty ? "short" : normalizeAccount(alert.account)
+        let accPrefix = alert.kind == "sell" ? "\(accountTag(resolved)) " : ""
         let title = "\(accPrefix)\(alert.code) \(alert.name) · \(alert.conditionLabel)\(suffix)"
         let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         if warning {
@@ -803,7 +845,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let sub = NSMenu()
 
         if alert.kind == "sell" {
-            sub.addItem(disabled("账户 \(accountLabelCN(alert.account))"))
+            sub.addItem(disabled("账户 \(accountLabelCN(resolved))"))
             sub.addItem(disabled("现价 \(priceText(alert.price))（\(signedPct(alert.chgPct))）　成本 \(priceText(alert.entry))"))
             sub.addItem(disabled("浮动 \(signedMoney(alert.pnl))（\(signedPct(alert.pnlPct))）"
                 + (alert.rMultiple.map { "　R \(String(format: "%.2f", $0))" } ?? "")))

@@ -13,10 +13,12 @@ if TYPE_CHECKING:
     from tea.selftest import Suite
 
 
-def _cand(code: str = "600200", name: str = "测试卖点", price: float = 9.5) -> dict:
+def _cand(code: str = "600200", name: str = "测试卖点", price: float = 9.5,
+          account: str = "short") -> dict:
     return {
         "code": code,
         "name": name,
+        "account": account,
         "condition": af.CONDITION_STOP,
         "condition_label": "止损触发",
         "entry": 10.0,
@@ -339,3 +341,41 @@ def check_alert_feed(t: Suite, cfg: Config) -> None:
          len(final_history), len(af.load_feed(cfg).get("items") or []))
     t.ok("历史记录含测试买卖点",
          sum(1 for r in final_history if r.get("test")) == 2)
+
+    # ---- 卖点必须落盘 account，缺省可从账本回填（用独立沙箱，避免污染后续持仓扫描）
+    import tempfile
+    from tea.config.config_store import Config
+    from tea.portfolio import portfolio
+
+    old_home = os.environ.get("TEA_HOME")
+    home = tempfile.mkdtemp(prefix="tea_sell_account_")
+    os.environ["TEA_HOME"] = home
+    try:
+        c2 = Config({}, path=os.path.join(home, "tea_config.json"))
+        now_acc = utils.now()
+        long_cand = _cand(code="600888", name="长线卖点", account="long")
+        af.update(c2, [long_cand], scan=_scan(now_acc), now=now_acc,
+                  buy_candidates=[], buy_scan=_buy_scan(now_acc))
+        long_rec = next(r for r in af.load_feed(c2).get("items") or []
+                        if r.get("code") == "600888")
+        t.eq("卖点落盘 account=long", long_rec.get("account"), "long")
+        txt = af.format_feed(cfg=c2)
+        t.ok("终端卖点含账户标签", "[L]" in txt)
+
+        portfolio.add_manual_position("600889", "账本长线", 100, 10.0, c2,
+                                      account="long")
+        orphan = _cand(code="600889", name="缺账户旧卖点")
+        orphan.pop("account", None)
+        af.update(c2, [orphan], scan=_scan(now_acc), now=now_acc,
+                  buy_candidates=[], buy_scan=_buy_scan(now_acc))
+        later = now_acc + _dt.timedelta(minutes=1)
+        af.update(c2, [], scan=_scan(later), now=later,
+                  buy_candidates=[], buy_scan=_buy_scan(later))
+        orphan_rec = next(r for r in af.load_feed(c2).get("items") or []
+                          if r.get("code") == "600889")
+        t.eq("旧卖点从账本回填 long", orphan_rec.get("account"), "long")
+    finally:
+        if old_home is None:
+            os.environ.pop("TEA_HOME", None)
+        else:
+            os.environ["TEA_HOME"] = old_home

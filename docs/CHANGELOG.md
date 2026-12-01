@@ -12,7 +12,8 @@
 - **模板**：`position.accounts.long.default_sl_pct=20`，默认无止盈；短线行为不变
 - **提醒**：`alert.long.exit_enabled/near_stop_enabled` 默认 false；长线不用 3% fallback 发强提醒
 - **CLI**：`buy-record`/`pos-add --account`；`pos-edit --account long --apply-defaults`；`close --account`
-- **菜单栏**：持仓标题 `[短]`/`[长]`、分组与「短x 长y」计数；加仓/减仓/清仓带账户；卖点正文含账户
+- **菜单栏**：持仓标题 `[短]`/`[长]`、分组与「短x 长y」计数；加仓/减仓/清仓带账户
+- **卖点提醒**：feed 强制落盘/回填 `account`；菜单卖点/预警分「短线/长线」并带 `[短]`/`[长]`；正文含账户
 - **实盘**：北方稀土 / 紫金矿业已标 `long`，止损 36.0 / 23.696
 - **规格/Plan**：`docs/superpowers/specs|plans/2026-12-01-dual-account-stop-templates*`
 - **自测**：见本轮 selftest；升级菜单需 `tea menubar install`
