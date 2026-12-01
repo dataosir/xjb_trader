@@ -53,6 +53,23 @@ func moneyText(_ value: Double) -> String {
     return String(format: "%.2f", value)
 }
 
+func normalizeAccount(_ raw: String) -> String {
+    let v = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return v == "long" ? "long" : "short"
+}
+
+func accountTag(_ account: String) -> String {
+    return normalizeAccount(account) == "long" ? "[长]" : "[短]"
+}
+
+func accountLabelCN(_ account: String) -> String {
+    return normalizeAccount(account) == "long" ? "长线" : "短线"
+}
+
+func holdingSnapKey(code: String, account: String) -> String {
+    return "\(code)|\(normalizeAccount(account))"
+}
+
 struct AlertItem {
     let key: String
     let code: String
@@ -60,6 +77,7 @@ struct AlertItem {
     let kind: String
     let condition: String
     let conditionLabel: String
+    let account: String
     let track: String
     let intraday: Double?
     let entry: Double?
@@ -108,6 +126,7 @@ struct AlertItem {
         self.condition = condition
         let label = asString(dict["condition_label"])
         self.conditionLabel = label.isEmpty ? condition : label
+        self.account = normalizeAccount(asString(dict["account"]))
         self.track = asString(dict["track"])
         self.intraday = asDouble(dict["intraday"])
         self.entry = asDouble(dict["entry"])
@@ -144,6 +163,7 @@ struct AlertItem {
 struct HoldingItem {
     let code: String
     let name: String
+    let account: String
     let shares: Int
     let entry: Double
     let stop: Double?
@@ -172,8 +192,12 @@ struct HoldingItem {
         let stop = asDouble(ledger["stop"]) ?? asDouble(snap?["stop"])
         let target = asDouble(ledger["target"]) ?? asDouble(snap?["target"])
         let rawName = asString(ledger["name"])
+        let account = normalizeAccount(asString(ledger["account"]).isEmpty
+                                       ? asString(snap?["account"])
+                                       : asString(ledger["account"]))
         self.code = code
         self.name = rawName.isEmpty ? code : rawName
+        self.account = account
         self.shares = shares
         self.entry = asDouble(ledger["entry"]) ?? 0
         self.slPct = slPct
@@ -184,7 +208,8 @@ struct HoldingItem {
         self.openedDate = asString(ledger["opened_date"])
         self.holdDays = (asDouble(snap?["hold_days"])).map { Int($0) }
         self.missingStop = stop == nil && slPct == nil
-        self.missingTarget = target == nil && tpPct == nil
+        // 长线默认无止盈，不算缺止盈告警
+        self.missingTarget = account != "long" && target == nil && tpPct == nil
         self.stopBasis = asString(snap?["stop_basis"])
         self.targetBasis = asString(snap?["target_basis"])
         self.price = asDouble(snap?["price"])
@@ -214,11 +239,15 @@ struct HoldingItem {
         if stage == "full" { return "满仓" }
         return stage.isEmpty ? "—" : stage
     }
+
+    var accountTagText: String { accountTag(account) }
+    var accountLabelText: String { accountLabelCN(account) }
 }
 
 final class HoldingAction: NSObject {
     let code: String
     let name: String
+    let account: String
     let shares: Int
     let entry: Double
     let price: Double?
@@ -226,6 +255,7 @@ final class HoldingAction: NSObject {
     init(holding: HoldingItem) {
         self.code = holding.code
         self.name = holding.name
+        self.account = holding.account
         self.shares = holding.shares
         self.entry = holding.entry
         self.price = holding.price ?? holding.entry
@@ -235,23 +265,27 @@ final class HoldingAction: NSObject {
 final class BuyAction: NSObject {
     let code: String
     let name: String
+    let account: String
     let price: Double?
     let slPct: Double?
     let tpPct: Double?
 
     init(code: String, name: String, price: Double?,
-         slPct: Double?, tpPct: Double?) {
+         slPct: Double?, tpPct: Double?, account: String = "short") {
         self.code = code
         self.name = name
+        self.account = normalizeAccount(account)
         self.price = price
         self.slPct = slPct
         self.tpPct = tpPct
     }
 
     convenience init(alert: AlertItem) {
+        // 买点默认进短线账户
         self.init(code: alert.code, name: alert.name,
                   price: alert.orderPrice ?? alert.price,
-                  slPct: alert.slPct, tpPct: alert.tpPct)
+                  slPct: alert.slPct, tpPct: alert.tpPct,
+                  account: "short")
     }
 }
 
@@ -414,20 +448,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         capital = asDouble(obj["capital"]) ?? 0
         let raw = (obj["positions"] as? [[String: Any]]) ?? []
 
-        var snapByCode: [String: [String: Any]] = [:]
+        var snapByKey: [String: [String: Any]] = [:]
         if let snapData = try? Data(contentsOf: URL(fileURLWithPath: holdingsPath)),
            let snapObj = try? JSONSerialization.jsonObject(with: snapData) as? [String: Any] {
             holdingsAt = asString(snapObj["updated_at"])
             for item in (snapObj["items"] as? [[String: Any]]) ?? [] {
                 let code = asString(item["code"])
-                if !code.isEmpty { snapByCode[code] = item }
+                if code.isEmpty { continue }
+                let acc = normalizeAccount(asString(item["account"]))
+                snapByKey[holdingSnapKey(code: code, account: acc)] = item
+                // 兼容旧快照：无 account 时仍可按代码回落
+                if snapByKey[code] == nil { snapByKey[code] = item }
             }
         } else {
             holdingsAt = ""
         }
-        holdings = raw.compactMap {
-            HoldingItem(ledger: $0, snap: snapByCode[asString($0["code"])])
-        }.sorted { $0.code < $1.code }
+        holdings = raw.compactMap { ledger -> HoldingItem? in
+            let code = asString(ledger["code"])
+            let acc = normalizeAccount(asString(ledger["account"]))
+            let snap = snapByKey[holdingSnapKey(code: code, account: acc)]
+                ?? snapByKey[code]
+            return HoldingItem(ledger: ledger, snap: snap)
+        }.sorted {
+            if $0.account != $1.account {
+                // 短线在前，长线在后
+                return $0.account < $1.account
+            }
+            return $0.code < $1.code
+        }
         holdingsError = ""
     }
 
@@ -540,7 +588,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func addHoldingsSection() {
         guard capitalLoaded || !holdings.isEmpty else { return }
-        let root = NSMenuItem(title: "持仓（\(holdings.count)）", action: nil, keyEquivalent: "")
+        let shortN = holdings.filter { $0.account == "short" }.count
+        let longN = holdings.filter { $0.account == "long" }.count
+        let mix = (shortN > 0 || longN > 0)
+            ? " · 短\(shortN) 长\(longN)" : ""
+        let root = NSMenuItem(title: "持仓（\(holdings.count)）\(mix)",
+                              action: nil, keyEquivalent: "")
         if !holdingsAt.isEmpty { root.toolTip = "行情快照 \(holdingsAt)" } else {
             root.toolTip = "行情快照未生成，点「刷新持仓行情」"
         }
@@ -551,7 +604,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if holdings.isEmpty {
             sub.addItem(disabled("当前空仓"))
         } else {
+            var shownLongHeader = false
+            var shownShortHeader = false
             for holding in holdings {
+                if holding.account == "short", !shownShortHeader, longN > 0 {
+                    sub.addItem(disabled("短线"))
+                    shownShortHeader = true
+                }
+                if holding.account == "long", !shownLongHeader {
+                    if shortN > 0 { sub.addItem(.separator()) }
+                    sub.addItem(disabled("长线"))
+                    shownLongHeader = true
+                }
                 sub.addItem(makeHoldingItem(holding))
             }
         }
@@ -575,7 +639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func makeHoldingItem(_ holding: HoldingItem) -> NSMenuItem {
-        let title = "\(holding.code) \(holding.name) · \(holding.shares)股 · \(holding.quoteLabel)"
+        let title = "\(holding.accountTagText) \(holding.code) \(holding.name) · \(holding.shares)股 · \(holding.quoteLabel)"
         let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         if let pct = holding.pnlPct {
             let color: NSColor = pct > 0 ? .systemRed : (pct < 0 ? .systemGreen : .labelColor)
@@ -586,6 +650,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let sub = NSMenu()
 
+        sub.addItem(disabled("账户 \(holding.accountLabelText)"))
         let chg = holding.chgPct.map { signedPct($0) } ?? "—"
         sub.addItem(disabled("成本 \(priceText(holding.entry))　现价 \(priceText(holding.price))（\(chg)）"))
         if let pnl = holding.pnl, let pct = holding.pnlPct {
@@ -599,9 +664,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let stopTxt = holding.stop == nil ? "止损 未录入"
             : "止损 \(priceText(holding.stop))"
               + (holding.stopBasis.isEmpty ? "" : "（\(holding.stopBasis)）")
-        let targetTxt = holding.target == nil ? "止盈 未录入"
-            : "止盈 \(priceText(holding.target))"
-              + (holding.targetBasis.isEmpty ? "" : "（\(holding.targetBasis)）")
+        let targetTxt: String
+        if holding.account == "long" && holding.target == nil {
+            targetTxt = "止盈 未设（长线）"
+        } else if holding.target == nil {
+            targetTxt = "止盈 未录入"
+        } else {
+            targetTxt = "止盈 \(priceText(holding.target))"
+                + (holding.targetBasis.isEmpty ? "" : "（\(holding.targetBasis)）")
+        }
         sub.addItem(disabled("\(stopTxt)　\(targetTxt)"))
         if let dist = holding.stopDistancePct {
             sub.addItem(disabled("距止损 \(signedPct(dist))"))
@@ -621,7 +692,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         byShares.target = self
         byShares.representedObject = BuyAction(code: holding.code, name: holding.name,
                                                price: holding.price ?? holding.entry,
-                                               slPct: nil, tpPct: nil)
+                                               slPct: nil, tpPct: nil,
+                                               account: holding.account)
         sub.addItem(byShares)
 
         let byAmount = NSMenuItem(title: "记录加仓（按金额）…",
@@ -630,7 +702,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         byAmount.target = self
         byAmount.representedObject = BuyAction(code: holding.code, name: holding.name,
                                                price: holding.price ?? holding.entry,
-                                               slPct: nil, tpPct: nil)
+                                               slPct: nil, tpPct: nil,
+                                               account: holding.account)
         sub.addItem(byAmount)
 
         let reduce = NSMenuItem(title: "记录减仓…", action: #selector(recordHoldingReduce(_:)),
@@ -716,7 +789,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func makeAlertItem(_ alert: AlertItem, history: Bool = false,
                                warning: Bool = false) -> NSMenuItem {
         let suffix = (alert.isTest ? "（测试）" : "") + (history ? " · 已读" : "")
-        let title = "\(alert.code) \(alert.name) · \(alert.conditionLabel)\(suffix)"
+        let accPrefix = alert.kind == "sell" ? "\(accountTag(alert.account)) " : ""
+        let title = "\(accPrefix)\(alert.code) \(alert.name) · \(alert.conditionLabel)\(suffix)"
         let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         if warning {
             root.attributedTitle = NSAttributedString(
@@ -729,6 +803,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let sub = NSMenu()
 
         if alert.kind == "sell" {
+            sub.addItem(disabled("账户 \(accountLabelCN(alert.account))"))
             sub.addItem(disabled("现价 \(priceText(alert.price))（\(signedPct(alert.chgPct))）　成本 \(priceText(alert.entry))"))
             sub.addItem(disabled("浮动 \(signedMoney(alert.pnl))（\(signedPct(alert.pnlPct))）"
                 + (alert.rMultiple.map { "　R \(String(format: "%.2f", $0))" } ?? "")))
@@ -884,14 +959,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let flag = byAmount ? "--amount" : "--shares"
         let value = byAmount ? String(format: "%.2f", number) : String(format: "%.0f", number)
         var args = ["-m", "tea", "buy-record", action.code, flag, value,
-                    "--price", String(format: "%.2f", price), "--name", action.name]
+                    "--price", String(format: "%.2f", price), "--name", action.name,
+                    "--account", normalizeAccount(action.account)]
         if let sl = action.slPct {
             args.append(contentsOf: ["--sl", String(format: "%.2f", sl)])
         }
         if let tp = action.tpPct {
             args.append(contentsOf: ["--tp", String(format: "%.2f", tp)])
         }
-        runTeaCommand(args, successTitle: "已记录买入 \(action.code) \(action.name)",
+        let tag = accountTag(action.account)
+        runTeaCommand(args, successTitle: "已记录买入 \(tag) \(action.code) \(action.name)",
                       failureTitle: "记录买入失败")
     }
 
@@ -952,8 +1029,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let args = ["-m", "tea", "close", action.code,
                     "--shares", "\(shares)",
                     "--price", String(format: "%.2f", price),
+                    "--account", normalizeAccount(action.account),
                     "--reason", "菜单减仓"]
-        runTeaCommand(args, successTitle: "已记录减仓 \(action.code) \(action.name)",
+        let tag = accountTag(action.account)
+        runTeaCommand(args, successTitle: "已记录减仓 \(tag) \(action.code) \(action.name)",
                       failureTitle: "记录减仓失败")
     }
 
@@ -995,8 +1074,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let args = ["-m", "tea", "close", action.code,
                     "--price", String(format: "%.2f", price),
+                    "--account", normalizeAccount(action.account),
                     "--reason", "菜单清仓"]
-        runTeaCommand(args, successTitle: "已记录清仓 \(action.code) \(action.name)",
+        let tag = accountTag(action.account)
+        runTeaCommand(args, successTitle: "已记录清仓 \(tag) \(action.code) \(action.name)",
                       failureTitle: "记录清仓失败")
     }
 
@@ -1048,10 +1129,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        // --account 定位仓位；股数/成本修改不改账户标签
         let args = ["-m", "tea", "pos-edit", action.code,
                     "--shares", "\(shares)",
-                    "--price", costText(entry)]
-        runTeaCommand(args, successTitle: "已修改持仓 \(action.code) \(action.name)",
+                    "--price", costText(entry),
+                    "--account", normalizeAccount(action.account)]
+        let tag = accountTag(action.account)
+        runTeaCommand(args, successTitle: "已修改持仓 \(tag) \(action.code) \(action.name)",
                       failureTitle: "修改持仓失败")
     }
 

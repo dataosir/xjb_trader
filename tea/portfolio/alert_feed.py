@@ -33,7 +33,7 @@ _LABELS = {
     CONDITION_PULLBACK: "回踩就绪",
     CONDITION_PREFLIGHT: "预审通过",
 }
-_COMMON_FIELDS = ("price", "stop", "target", "sl_pct", "tp_pct")
+_COMMON_FIELDS = ("price", "stop", "target", "sl_pct", "tp_pct", "account")
 _SELL_FIELDS = ("entry", "chg_pct", "shares", "pnl", "pnl_pct", "r_multiple",
                 "stop_distance_pct", "stop_basis", "target_basis", "stop_fallback",
                 "opened_date", "hold_days", "stage")

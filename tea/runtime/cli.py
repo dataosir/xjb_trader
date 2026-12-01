@@ -445,7 +445,8 @@ def cmd_add_confirm(args, cfg: Config) -> int:
 def cmd_close(args, cfg: Config) -> int:
     price = args.price if args.price is not None else getattr(args, "price_opt", None)
     r = runner.close_trade(args.code, price, args.reason, cfg,
-                           io=_io(), shares=args.shares)
+                           io=_io(), shares=args.shares,
+                           account=getattr(args, "account", None))
     return 0 if r else 1
 
 
@@ -1227,6 +1228,8 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--price", dest="price_opt", type=float,
                     help="平仓价（与位置参数二选一，菜单栏用）")
     cl.add_argument("--shares", type=int, help="部分减仓股数（默认全部）")
+    cl.add_argument("--account", choices=("short", "long"),
+                    help="同码双仓时指定账户")
     cl.add_argument("--reason", default="手动平仓")
     cl.set_defaults(func=cmd_close)
 

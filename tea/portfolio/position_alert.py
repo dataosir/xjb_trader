@@ -179,8 +179,10 @@ def format_alert_body(cand: dict) -> str:
     """邮件正文（卖点提醒；不自动卖出）。"""
     label = CONDITION_LABELS.get(cand.get("condition"), cand.get("condition") or "卖点")
     chg = cand.get("chg_pct")
+    acc = accounts_mod.normalize_account(cand.get("account"))
+    acc_cn = "长线" if acc == accounts_mod.ACCOUNT_LONG else "短线"
     lines = [
-        f"标的：{cand.get('code')} {cand.get('name')}",
+        f"标的：{cand.get('code')} {cand.get('name')}　账户：{acc_cn}",
         f"提醒条件：{label}",
         f"成本：{utils.num(cand.get('entry'))}　现价：{utils.num(cand.get('price'))}"
         + (f"（{utils.pct(chg)}）" if chg is not None else ""),

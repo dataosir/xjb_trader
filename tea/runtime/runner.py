@@ -1265,7 +1265,8 @@ def confirm_position(code: str, price: Optional[float] = None, cfg: Optional[Con
 
 def close_trade(code: str, price: Optional[float] = None, reason: str = "手动平仓",
                 cfg: Optional[Config] = None, market: Optional[Market] = None,
-                io: Optional[IO] = None, shares: Optional[int] = None) -> Optional[dict]:
+                io: Optional[IO] = None, shares: Optional[int] = None,
+                account: Optional[str] = None) -> Optional[dict]:
     """卖出登记 → 写流水 → 回收资金；部分卖出保留剩余持仓与卖点提醒。"""
     cfg = cfg or load_config()
     io = io or IO()
@@ -1275,7 +1276,8 @@ def close_trade(code: str, price: Optional[float] = None, reason: str = "手动�
         io.say(f"  ✗ 取不到 {utils.norm_code(code)} 成交价，请用 --price 指定")
         return None
     try:
-        rec = trades_mod.close_position(code, float(price), reason, cfg, shares)
+        rec = trades_mod.close_position(code, float(price), reason, cfg, shares,
+                                        account=account)
     except (TypeError, ValueError) as exc:
         io.say(f"  ✗ {exc}")
         return None
@@ -1284,7 +1286,10 @@ def close_trade(code: str, price: Optional[float] = None, reason: str = "手动�
         return None
     remaining = int(rec.get("remaining_shares") or 0)
     action = "已减仓" if remaining > 0 else "已清仓"
-    io.say(f"  ✓ {action} {rec.get('code')} {rec.get('name')}：本次 "
+    from tea.portfolio import accounts as accounts_mod
+    tag = accounts_mod.account_label(account) if account else ""
+    prefix = f"{tag} " if tag else ""
+    io.say(f"  ✓ {action} {prefix}{rec.get('code')} {rec.get('name')}：本次 "
            f"{rec.get('shares')} 股 @ {utils.num(rec.get('exit'))}　"
            f"盈亏 {utils.money(rec.get('pnl'))}（{utils.pct(rec.get('pnl_pct'))}，"
            f"R {utils.num(rec.get('r_multiple'))}）")

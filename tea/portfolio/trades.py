@@ -29,12 +29,21 @@ def save_trades(trades: List[dict], cfg: Optional[Config] = None) -> str:
 # ------------------------------------------------------------------ 平仓
 
 def close_position(code: str, exit_price: float, reason: str = "手动平仓",
-                   cfg: Optional[Config] = None, shares: Optional[int] = None) -> Optional[dict]:
+                   cfg: Optional[Config] = None, shares: Optional[int] = None,
+                   account: Optional[str] = None) -> Optional[dict]:
     """卖出登记：全部/部分平仓，写流水并回收盈亏；部分卖出保留剩余持仓。"""
+    from tea.portfolio import accounts as accounts_mod
+
     cfg = cfg or load_config()
     code = utils.norm_code(code)
     st = portfolio.load_state(cfg)
-    pos = next((p for p in st.get("positions", []) if p.get("code") == code), None)
+    same = [p for p in st.get("positions", []) if p.get("code") == code]
+    if not same:
+        return None
+    if account is None and len(same) > 1:
+        raise ValueError(f"{code} 存在多笔账户持仓，请指定 account")
+    pos = next((p for p in same
+                if accounts_mod.position_matches(p, code, account)), None)
     if not pos:
         return None
 
@@ -85,7 +94,8 @@ def close_position(code: str, exit_price: float, reason: str = "手动平仓",
 
     st["capital"] = float(st.get("capital") or 0.0) + pnl
     if remaining <= 0:
-        st["positions"] = [p for p in st.get("positions", []) if p.get("code") != code]
+        # 只删本笔（同码可能还有另一账户仓）
+        st["positions"] = [p for p in st.get("positions", []) if p is not pos]
     else:
         pos["shares"] = remaining
         pos["cost"] = round(entry * remaining, 2)

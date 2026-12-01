@@ -434,6 +434,33 @@ def check_account_stops(t: "Suite", cfg: "Config") -> None:
         t.eq("改标后 sl=20", edited.get("sl_pct"), 20.0)
         t.eq("改标后无 tp", edited.get("tp_pct"), None)
         t.eq("改标后 stop", edited.get("stop"), 16.0, tol=1e-6)
+
+        # 同码双仓：close 必须指定账户，且只删对应账户
+        portfolio.add_manual_position("600905", "双仓短", 100, 10.0, c,
+                                      sl_pct=6, tp_pct=15,
+                                      account=accounts_mod.ACCOUNT_SHORT)
+        portfolio.add_manual_position("600905", "双仓长", 200, 10.0, c,
+                                      account=accounts_mod.ACCOUNT_LONG)
+        try:
+            trades_mod.close_position("600905", 11.0, "未指定账户", c)
+            t.ok("同码双仓未指定账户应拒绝", False)
+        except ValueError:
+            t.ok("同码双仓未指定账户被拒绝", True)
+        trades_mod.close_position("600905", 11.0, "清短", c,
+                                  account=accounts_mod.ACCOUNT_SHORT)
+        t.ok("清短后长线仍在",
+             portfolio.find_position("600905", c, account=accounts_mod.ACCOUNT_LONG)
+             is not None)
+        t.ok("清短后短线已删",
+             portfolio.find_position("600905", c, account=accounts_mod.ACCOUNT_SHORT)
+             is None)
+
+        body = pos_alert.format_alert_body({
+            "code": "600901", "name": "长线票", "account": "long",
+            "condition": pos_alert.CONDITION_STOP, "entry": 50, "price": 39,
+            "shares": 200, "pnl": -2200, "pnl_pct": -22, "stop": 40, "target": None,
+        })
+        t.ok("卖点正文含账户长线", "账户：长线" in body)
     finally:
         if old_home is None:
             os.environ.pop("TEA_HOME", None)
