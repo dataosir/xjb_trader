@@ -16,6 +16,8 @@
 | [`superpowers/specs/2026-12-01-dual-account-stop-templates-design.md`](superpowers/specs/2026-12-01-dual-account-stop-templates-design.md) | 设计：双账户持仓 + 分账户止损模板（C 轻量） |
 | [`superpowers/plans/2026-12-01-dual-account-stop-templates.md`](superpowers/plans/2026-12-01-dual-account-stop-templates.md) | 实现 Plan：双账户止损模板（C） |
 | [`superpowers/plans/2026-12-01-dual-account-closed-loop-fixes.md`](superpowers/plans/2026-12-01-dual-account-closed-loop-fixes.md) | 小修复 Plan：卖点 key / 资金池 / 流水账户 / 改标清卖点 |
+| [`superpowers/specs/2026-12-01-long-account-readonly-summary-design.md`](superpowers/specs/2026-12-01-long-account-readonly-summary-design.md) | 设计：长线账户只读汇总（MAE/水下/触及止损，不改闸） |
+| [`superpowers/plans/2026-12-01-long-account-readonly-summary.md`](superpowers/plans/2026-12-01-long-account-readonly-summary.md) | 实现 Plan：`long_book` + `tea stats --account long` |
 
 仓库根另有 [`../RULES.md`](../RULES.md)（实现铁律权威源，不在 `docs/` 内）。
 
