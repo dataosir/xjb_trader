@@ -108,8 +108,31 @@ def long_near_stop_enabled(cfg: Optional[Config] = None) -> bool:
     return bool(cfg.get("alert.long.near_stop_enabled", False))
 
 
+def _position_cost(p: dict) -> float:
+    return float(p.get("entry") or 0) * float(p.get("shares") or 0)
+
+
+def transfer_account_capital(st: dict, amount: float,
+                             from_account: str, to_account: str) -> None:
+    """在 capital_by_account 之间挪动额度；短线同步顶层 capital。"""
+    amount = float(amount or 0.0)
+    if amount == 0:
+        return
+    src = normalize_account(from_account)
+    dst = normalize_account(to_account)
+    if src == dst:
+        return
+    by = st.setdefault("capital_by_account", {
+        ACCOUNT_SHORT: float(st.get("capital") or 0.0),
+        ACCOUNT_LONG: 0.0,
+    })
+    by[src] = float(by.get(src) or 0.0) - amount
+    by[dst] = float(by.get(dst) or 0.0) + amount
+    st["capital"] = float(by.get(ACCOUNT_SHORT) or 0.0)
+
+
 def migrate_state(st: dict, cfg: Optional[Config] = None) -> Tuple[dict, bool]:
-    """幂等迁移：仓补 account=short；补 capital_by_account。返回 (state, changed)。"""
+    """幂等迁移：仓补 account=short；补 capital_by_account；长线占用从短线挪额度。"""
     changed = False
     st = st or {}
     positions = st.setdefault("positions", [])
@@ -133,6 +156,7 @@ def migrate_state(st: dict, cfg: Optional[Config] = None) -> Tuple[dict, bool]:
             ACCOUNT_LONG: 0.0,
         }
         changed = True
+        by_acc = st["capital_by_account"]
     else:
         if ACCOUNT_SHORT not in by_acc:
             by_acc[ACCOUNT_SHORT] = capital
@@ -140,6 +164,15 @@ def migrate_state(st: dict, cfg: Optional[Config] = None) -> Tuple[dict, bool]:
         if ACCOUNT_LONG not in by_acc:
             by_acc[ACCOUNT_LONG] = 0.0
             changed = True
+
+    # 长线持仓成本若大于 long 资金池，从 short 池挪过去（只增不反复抽）
+    long_used = sum(_position_cost(p) for p in positions
+                    if normalize_account(p.get("account")) == ACCOUNT_LONG)
+    long_cap = float(by_acc.get(ACCOUNT_LONG) or 0.0)
+    if long_used > long_cap + 1e-6:
+        need = long_used - long_cap
+        transfer_account_capital(st, need, ACCOUNT_SHORT, ACCOUNT_LONG)
+        changed = True
     return st, changed
 
 

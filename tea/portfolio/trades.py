@@ -74,6 +74,7 @@ def close_position(code: str, exit_price: float, reason: str = "手动平仓",
     r_mult = (pnl_pct / sl_pct) if (pnl_pct is not None and sl_pct) else None
     rec = {
         "id": pos.get("id"), "code": pos.get("code"), "name": pos.get("name"),
+        "account": accounts_mod.normalize_account(pos.get("account") or account),
         "entry": entry, "exit": exit_price, "shares": qty,
         "sl_pct": sl_pct, "tp_pct": pos.get("tp_pct"), "odds": pos.get("odds"),
         "total_score": pos.get("total_score"), "identity_tier": pos.get("identity_tier"),
@@ -92,7 +93,18 @@ def close_position(code: str, exit_price: float, reason: str = "手动平仓",
     trades.append(rec)
     save_trades(trades, cfg)
 
-    st["capital"] = float(st.get("capital") or 0.0) + pnl
+    # 盈亏回到对应账户资金池；短线同步顶层 capital
+    acc = accounts_mod.normalize_account(pos.get("account") or account)
+    by = st.setdefault("capital_by_account", {
+        accounts_mod.ACCOUNT_SHORT: float(st.get("capital") or 0.0),
+        accounts_mod.ACCOUNT_LONG: 0.0,
+    })
+    by[acc] = float(by.get(acc) or 0.0) + pnl
+    if acc == accounts_mod.ACCOUNT_SHORT:
+        st["capital"] = float(by[acc])
+    else:
+        # 顶层 capital 保持短线池口径
+        st["capital"] = float(by.get(accounts_mod.ACCOUNT_SHORT) or 0.0)
     if remaining <= 0:
         # 只删本笔（同码可能还有另一账户仓）
         st["positions"] = [p for p in st.get("positions", []) if p is not pos]

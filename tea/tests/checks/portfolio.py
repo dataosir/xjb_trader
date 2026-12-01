@@ -461,6 +461,74 @@ def check_account_stops(t: "Suite", cfg: "Config") -> None:
             "shares": 200, "pnl": -2200, "pnl_pct": -22, "stop": 40, "target": None,
         })
         t.ok("卖点正文含账户长线", "账户：长线" in body)
+
+        # ---- 短线可用资金不被长线占用
+        portfolio.set_capital(100000.0, c)
+        st = portfolio.load_state(c)
+        # 清掉其它测试仓，只留受控仓
+        st["positions"] = []
+        portfolio.save_state(st, c)
+        portfolio.record_buy("600910", "短占用", 1000, 10.0, c,
+                             account=accounts_mod.ACCOUNT_SHORT, sl_pct=6, tp_pct=15)
+        portfolio.record_buy("600911", "长占用", 2000, 10.0, c,
+                             account=accounts_mod.ACCOUNT_LONG)
+        t.eq("短线占用不含长线", portfolio.used_cash(c, accounts_mod.ACCOUNT_SHORT),
+             10000.0, tol=1e-6)
+        t.eq("短线可用=短线资金-短占用",
+             portfolio.available_cash(c, accounts_mod.ACCOUNT_SHORT),
+             portfolio.get_capital(c, accounts_mod.ACCOUNT_SHORT) - 10000.0, tol=1e-6)
+        t.ok("短线可用大于总资金-全部占用（长线不挤短线）",
+             portfolio.available_cash(c) > 100000.0 - 10000.0 - 20000.0)
+
+        # ---- 流水带 account
+        closed = trades_mod.close_position(
+            "600911", 11.0, "清长", c, account=accounts_mod.ACCOUNT_LONG)
+        t.eq("流水 account=long", closed.get("account"), accounts_mod.ACCOUNT_LONG)
+
+        # ---- 同码双仓卖点 feed key 不互相覆盖
+        from tea.portfolio import alert_feed as af
+        now = utils.now()
+        af.update(c, [
+            {"code": "600912", "name": "双仓短", "account": "short",
+             "condition": af.CONDITION_STOP, "condition_label": "止损触发",
+             "entry": 10, "price": 9, "shares": 100, "stop": 9.4, "body": "s"},
+            {"code": "600912", "name": "双仓长", "account": "long",
+             "condition": af.CONDITION_STOP, "condition_label": "止损触发",
+             "entry": 10, "price": 9, "shares": 200, "stop": 8, "body": "l"},
+        ], scan={"at": now.strftime("%Y-%m-%d %H:%M"), "scanned": 2,
+                 "errors": [], "missing_levels": []},
+           now=now, buy_candidates=[], buy_scan={"condition": af.CONDITION_PULLBACK,
+                                                 "at": now.strftime("%Y-%m-%d %H:%M"),
+                                                 "scanned": 0, "errors": [],
+                                                 "missing_levels": []})
+        sells_912 = [r for r in af.load_feed(c).get("items") or []
+                     if r.get("code") == "600912"
+                     and r.get("condition") == af.CONDITION_STOP]
+        t.eq("同码双仓两条卖点", len(sells_912), 2)
+        keys = {r.get("key") for r in sells_912}
+        t.ok("卖点 key 含 short", any("|short|" in (k or "") for k in keys))
+        t.ok("卖点 key 含 long", any("|long|" in (k or "") for k in keys))
+
+        # ---- 改标 long 清理旧强卖点
+        portfolio.record_buy("600913", "待改标清理", 100, 10.0, c,
+                             account=accounts_mod.ACCOUNT_SHORT, sl_pct=6, tp_pct=15)
+        af.update(c, [{
+            "code": "600913", "name": "待改标清理", "account": "short",
+            "condition": af.CONDITION_STOP, "condition_label": "止损触发",
+            "entry": 10, "price": 9, "shares": 100, "stop": 9.4, "body": "x",
+        }], scan={"at": now.strftime("%Y-%m-%d %H:%M"), "scanned": 1,
+                  "errors": [], "missing_levels": []},
+           now=now, buy_candidates=[], buy_scan={"condition": af.CONDITION_PULLBACK,
+                                                 "at": now.strftime("%Y-%m-%d %H:%M"),
+                                                 "scanned": 0, "errors": [],
+                                                 "missing_levels": []})
+        t.ok("改标前卖点可见", any(
+            r.get("code") == "600913" for r in af.visible_items(cfg=c)))
+        portfolio.edit_position(
+            "600913", set_account=accounts_mod.ACCOUNT_LONG,
+            apply_account_defaults=True, cfg=c)
+        t.ok("改标 long 后旧卖点已读隐藏", not any(
+            r.get("code") == "600913" for r in af.visible_items(cfg=c)))
     finally:
         if old_home is None:
             os.environ.pop("TEA_HOME", None)

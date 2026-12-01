@@ -44,13 +44,34 @@ def save_state(state: dict, cfg: Optional[Config] = None) -> str:
     return utils.write_json(state_path(cfg), state)
 
 
-def _alert_dedupe_key(date: str, code: str, condition: str) -> str:
-    return f"{date}|{utils.norm_code(code)}|{condition}"
+def _alert_dedupe_key(date: str, code: str, condition: str,
+                      account: Optional[str] = None) -> str:
+    """邮件去重 key；卖点带账户，避免同码双仓互抑。"""
+    code = utils.norm_code(code)
+    if account is None:
+        return f"{date}|{code}|{condition}"
+    acc = accounts_mod.normalize_account(account)
+    return f"{date}|{code}|{acc}|{condition}"
 
 
-def is_alert_sent(date: str, code: str, condition: str, cfg: Optional[Config] = None) -> bool:
-    key = _alert_dedupe_key(date, code, condition)
-    return any(s.get("key") == key for s in load_state(cfg).get("sent", []))
+def is_alert_sent(date: str, code: str, condition: str, cfg: Optional[Config] = None,
+                  account: Optional[str] = None) -> bool:
+    code = utils.norm_code(code)
+    legacy = f"{date}|{code}|{condition}"
+    sent = load_state(cfg).get("sent", [])
+    if account is not None:
+        key = _alert_dedupe_key(date, code, condition, account=account)
+        return any(s.get("key") in (key, legacy) for s in sent)
+    # 未指定账户：任意账户或旧 key 命中即视为已发送
+    prefix = f"{date}|{code}|"
+    suffix = f"|{condition}"
+    for s in sent:
+        k = str(s.get("key") or "")
+        if k == legacy:
+            return True
+        if k.startswith(prefix) and k.endswith(suffix):
+            return True
+    return False
 
 
 def realert_minutes(condition: str, cfg: Optional[Config] = None) -> float:
@@ -80,15 +101,27 @@ def mark_data_warning_sent(date: str, cfg: Optional[Config] = None,
 
 
 def should_alert(date: str, code: str, condition: str, cfg: Optional[Config] = None,
-                 now: Optional[_dt.datetime] = None, fallback: bool = False) -> bool:
+                 now: Optional[_dt.datetime] = None, fallback: bool = False,
+                 account: Optional[str] = None) -> bool:
     """是否该发提醒：未发过 → 发；间隔 <=0 → 当天不再发；否则按 sent_at 冷却判断。
 
     ``fallback=True`` 表示止损来自「未录止损」的兜底值：只保留每天一次，
     不参与 30 分钟复提醒，避免旧持仓因同一个兜底线整天刷屏。
     """
     cfg = cfg or load_config()
-    key = _alert_dedupe_key(date, code, condition)
-    rec = next((s for s in load_state(cfg).get("sent", []) if s.get("key") == key), None)
+    code = utils.norm_code(code)
+    key = _alert_dedupe_key(date, code, condition, account=account)
+    legacy = f"{date}|{code}|{condition}"
+    sent = load_state(cfg).get("sent", [])
+    rec = next((s for s in sent if s.get("key") == key), None)
+    if rec is None:
+        rec = next((s for s in sent if s.get("key") == legacy), None)
+    if rec is None and account is None:
+        prefix = f"{date}|{code}|"
+        suffix = f"|{condition}"
+        rec = next((s for s in sent
+                    if str(s.get("key") or "").startswith(prefix)
+                    and str(s.get("key") or "").endswith(suffix)), None)
     if rec is None:
         return True
     if fallback:
@@ -107,9 +140,9 @@ def should_alert(date: str, code: str, condition: str, cfg: Optional[Config] = N
 
 
 def mark_alert_sent(date: str, code: str, condition: str, cfg: Optional[Config] = None,
-                    meta: Optional[dict] = None) -> None:
+                    meta: Optional[dict] = None, account: Optional[str] = None) -> None:
     state = load_state(cfg)
-    key = _alert_dedupe_key(date, code, condition)
+    key = _alert_dedupe_key(date, code, condition, account=account)
     rec = next((s for s in state.get("sent", []) if s.get("key") == key), None)
     if rec is None:
         rec = {
@@ -117,6 +150,7 @@ def mark_alert_sent(date: str, code: str, condition: str, cfg: Optional[Config] 
             "date": date,
             "code": utils.norm_code(code),
             "condition": condition,
+            "account": accounts_mod.normalize_account(account) if account else None,
             "count": 1,
         }
         state.setdefault("sent", []).append(rec)

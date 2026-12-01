@@ -55,13 +55,32 @@ def save_state(st: dict, cfg: Optional[Config] = None) -> str:
 
 # ------------------------------------------------------------------ 资金
 
-def get_capital(cfg: Optional[Config] = None) -> float:
-    return float(load_state(cfg).get("capital") or 0.0)
-
-
-def set_capital(amount: float, cfg: Optional[Config] = None) -> dict:
+def get_capital(cfg: Optional[Config] = None,
+                account: Optional[str] = None) -> float:
+    """账户资金；默认短线（兼容旧 ``capital`` 字段）。"""
     st = load_state(cfg)
-    st["capital"] = float(amount)
+    if account is None or accounts_mod.normalize_account(account) == accounts_mod.ACCOUNT_SHORT:
+        by = st.get("capital_by_account") or {}
+        if accounts_mod.ACCOUNT_SHORT in by:
+            return float(by.get(accounts_mod.ACCOUNT_SHORT) or 0.0)
+        return float(st.get("capital") or 0.0)
+    by = st.get("capital_by_account") or {}
+    return float(by.get(accounts_mod.ACCOUNT_LONG) or 0.0)
+
+
+def set_capital(amount: float, cfg: Optional[Config] = None,
+                account: Optional[str] = None) -> dict:
+    """写账户资金；默认写短线，并同步顶层 ``capital`` 兼容字段。"""
+    st = load_state(cfg)
+    amount = float(amount)
+    acc = accounts_mod.normalize_account(account or accounts_mod.ACCOUNT_SHORT)
+    by = st.setdefault("capital_by_account", {
+        accounts_mod.ACCOUNT_SHORT: float(st.get("capital") or 0.0),
+        accounts_mod.ACCOUNT_LONG: 0.0,
+    })
+    by[acc] = amount
+    if acc == accounts_mod.ACCOUNT_SHORT:
+        st["capital"] = amount
     save_state(st, cfg)
     return st
 
@@ -70,13 +89,21 @@ def position_cost(p: dict) -> float:
     return float(p.get("entry") or 0) * float(p.get("shares") or 0)
 
 
-def used_cash(cfg: Optional[Config] = None) -> float:
-    return sum(position_cost(p) for p in load_state(cfg).get("positions", []))
+def used_cash(cfg: Optional[Config] = None, account: Optional[str] = None) -> float:
+    """已占用成本；``account`` 给定时只计该账户持仓。"""
+    poss = load_state(cfg).get("positions", [])
+    if account is not None:
+        acc = accounts_mod.normalize_account(account)
+        poss = [p for p in poss
+                if accounts_mod.normalize_account(p.get("account")) == acc]
+    return sum(position_cost(p) for p in poss)
 
 
-def available_cash(cfg: Optional[Config] = None) -> float:
-    st = load_state(cfg)
-    return float(st.get("capital") or 0.0) - sum(position_cost(p) for p in st.get("positions", []))
+def available_cash(cfg: Optional[Config] = None,
+                   account: Optional[str] = None) -> float:
+    """可用资金；默认短线口径（长线仓不挤占短线开仓额度）。"""
+    acc = accounts_mod.normalize_account(account or accounts_mod.ACCOUNT_SHORT)
+    return get_capital(cfg, account=acc) - used_cash(cfg, account=acc)
 
 
 def positions(cfg: Optional[Config] = None) -> List[dict]:
@@ -378,6 +405,10 @@ def edit_position(code: str, shares: Optional[int] = None, entry: Optional[float
         )
         if clash is not None:
             raise ValueError(f"{code} 在 {new_acc} 账户已有持仓，无法改标")
+        old_acc = accounts_mod.normalize_account(pos.get("account"))
+        if old_acc != new_acc:
+            accounts_mod.transfer_account_capital(
+                st, position_cost(pos), old_acc, new_acc)
         pos["account"] = new_acc
         if apply_account_defaults:
             lv = accounts_mod.resolve_open_levels(
@@ -387,6 +418,11 @@ def edit_position(code: str, shares: Optional[int] = None, entry: Optional[float
             pos["tp_pct"] = lv.get("tp_pct")
             pos["stop"] = lv.get("stop")
             pos["target"] = lv.get("target")
+        # 改到长线且强提醒关闭：清理当日旧强卖点，避免「已改标仍像在盯止损」
+        if (new_acc == accounts_mod.ACCOUNT_LONG
+                and not accounts_mod.long_exit_alerts_enabled(cfg)):
+            from tea.portfolio import alert_feed as alert_feed_mod
+            alert_feed_mod.ack_position_exits(code, new_acc, cfg)
     pos["cost"] = round(float(pos.get("entry") or 0) * int(pos.get("shares") or 0), 2)
     pos["last_edited_at"] = utils.now().strftime("%Y-%m-%d %H:%M:%S")
     save_state(st, cfg)
@@ -434,12 +470,16 @@ def format_positions(cfg: Optional[Config] = None) -> str:
     st = load_state(cfg)
     ps = st.get("positions", [])
     by_acc = st.get("capital_by_account") or {}
-    lines = [f"===== 资金/持仓（总资金 {utils.money(st.get('capital'))}，"
-             f"可用 {utils.money(available_cash(cfg))}）====="]
-    if by_acc:
+    lines = [f"===== 资金/持仓（短线资金 {utils.money(get_capital(cfg))}，"
+             f"短线可用 {utils.money(available_cash(cfg))}）====="]
+    if by_acc or True:
         lines.append(
-            f"  账户资金 short {utils.money(by_acc.get(accounts_mod.ACCOUNT_SHORT))}　"
-            f"long {utils.money(by_acc.get(accounts_mod.ACCOUNT_LONG))}"
+            f"  账户资金 short {utils.money(get_capital(cfg, accounts_mod.ACCOUNT_SHORT))}"
+            f"（占用 {utils.money(used_cash(cfg, accounts_mod.ACCOUNT_SHORT))} / "
+            f"可用 {utils.money(available_cash(cfg, accounts_mod.ACCOUNT_SHORT))}）　"
+            f"long {utils.money(get_capital(cfg, accounts_mod.ACCOUNT_LONG))}"
+            f"（占用 {utils.money(used_cash(cfg, accounts_mod.ACCOUNT_LONG))} / "
+            f"可用 {utils.money(available_cash(cfg, accounts_mod.ACCOUNT_LONG))}）"
         )
     if not ps:
         lines.append("  当前空仓")

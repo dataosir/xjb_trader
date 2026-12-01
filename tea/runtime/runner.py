@@ -1027,7 +1027,8 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
                     continue
                 if dedupe and not position_alert.should_alert(
                         today, code, pos_condition, cfg,
-                        fallback=bool(cand.get("stop_fallback"))):
+                        fallback=bool(cand.get("stop_fallback")),
+                        account=cand.get("account")):
                     out["skipped_positions"].append({"code": code, "condition": pos_condition})
                     log.info("tea.alert position cooldown %s condition=%s fallback=%s",
                              code, pos_condition, bool(cand.get("stop_fallback")))
@@ -1106,7 +1107,8 @@ def watch_alert(cfg: Optional[Config] = None, market: Optional[Market] = None,
                     meta={"entry": cand.get("entry"), "price": cand.get("price"),
                           "stop": cand.get("stop"), "target": cand.get("target"),
                           "stop_fallback": bool(cand.get("stop_fallback")),
-                          "channels": ok_ch})
+                          "channels": ok_ch},
+                    account=cand.get("account"))
                 out["sent_positions"].append(
                     {"code": code, "condition": pos_condition, "channels": ok_ch})
                 log.info("tea.alert position sent %s condition=%s channels=%s",

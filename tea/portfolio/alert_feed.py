@@ -155,8 +155,37 @@ def load_ack(cfg: Optional[Config] = None) -> dict:
     return data
 
 
-def _item_key(date: str, code: str, condition: str) -> str:
+def _item_key(date: str, code: str, condition: str,
+              account: Optional[str] = None) -> str:
+    """提醒去重 key。
+
+    - 买点：``date|code|condition``（无账户）
+    - 卖点：``date|code|account|condition``（同码双仓不互相覆盖）
+    """
+    code = utils.norm_code(code)
+    if account is None:
+        return f"{date}|{code}|{condition}"
+    from tea.portfolio import accounts as accounts_mod
+
+    acc = accounts_mod.normalize_account(account)
+    return f"{date}|{code}|{acc}|{condition}"
+
+
+def _legacy_sell_key(date: str, code: str, condition: str) -> str:
+    """旧卖点 key（无账户段），仅用于 ack 兼容。"""
     return f"{date}|{utils.norm_code(code)}|{condition}"
+
+
+def _parse_item_key(key: str) -> dict:
+    """解析 key；卖点新格式 4 段，旧卖点/买点 3 段。"""
+    parts = str(key or "").split("|")
+    if len(parts) == 4:
+        return {"date": parts[0], "code": parts[1], "account": parts[2],
+                "condition": parts[3]}
+    if len(parts) == 3:
+        return {"date": parts[0], "code": parts[1], "account": None,
+                "condition": parts[2]}
+    return {"date": "", "code": "", "account": None, "condition": ""}
 
 
 def _ack_entries(cfg: Config, today: str) -> "tuple[set, dict]":
@@ -196,6 +225,19 @@ def _ack_age_minutes(stamp: Optional[str], now: _dt.datetime) -> Optional[float]
         return None
 
 
+def _is_acked(rec: dict, acked: set, today: str) -> bool:
+    key = str(rec.get("key") or "")
+    if key in acked:
+        return True
+    kind = rec.get("kind") or _kind_of(rec.get("condition"))
+    if kind == KIND_SELL:
+        legacy = _legacy_sell_key(today, str(rec.get("code") or ""),
+                                  str(rec.get("condition") or ""))
+        if legacy in acked:
+            return True
+    return False
+
+
 def visible_items(feed: Optional[dict] = None,
                   cfg: Optional[Config] = None) -> List[dict]:
     """按 feed 日期过滤已读条目；CLI 与 menubar status 共用。"""
@@ -207,7 +249,7 @@ def visible_items(feed: Optional[dict] = None,
         return items
     acked = _acked_keys(cfg, today)
     return [r for r in items
-            if str(r.get("key") or "") not in acked
+            if not _is_acked(r, acked, today)
             and not (r.get("condition") == CONDITION_NEAR_STOP
                      and r.get("active") is False)]
 
@@ -295,8 +337,15 @@ def _upsert(items: Dict[str, dict], today: str, cand: dict, stamp: str,
     condition = str(cand.get("condition") or default_condition or "")
     if not code or not condition:
         return
-    key = _item_key(today, code, condition)
-    rec = items.get(key) or {
+    account = None
+    if kind == KIND_SELL:
+        account = _normalize_sell_account(cand.get("account"), code, cfg)
+    key = _item_key(today, code, condition, account=account)
+    # 兼容：若池里还留着旧 3 段 key，合并进新 key 后删旧项
+    legacy = _legacy_sell_key(today, code, condition) if kind == KIND_SELL else ""
+    legacy_rec = items.pop(legacy, None) if legacy and legacy != key else None
+    base = items.get(key) or legacy_rec
+    rec = base or {
         "key": key,
         "date": today,
         "code": code,
@@ -308,6 +357,7 @@ def _upsert(items: Dict[str, dict], today: str, cand: dict, stamp: str,
         "seen_count": 0,
     }
     rec.update({
+        "key": key,
         "kind": kind,
         "name": cand.get("name") or rec.get("name") or code,
         "condition": condition,
@@ -327,10 +377,85 @@ def _upsert(items: Dict[str, dict], today: str, cand: dict, stamp: str,
         if values.get(field) is not None:
             rec[field] = values[field]
     if kind == KIND_SELL:
-        # 卖点必须带账户；候选缺省时回落账本，禁止菜单栏全显示成短线
-        rec["account"] = _normalize_sell_account(
-            values.get("account") or rec.get("account"), code, cfg)
+        rec["account"] = account
     items[key] = rec
+
+
+def _migrate_sell_keys(items: Dict[str, dict], today: str,
+                       cfg: Optional[Config] = None) -> Dict[str, str]:
+    """把旧卖点 3 段 key 迁成含账户的 4 段；返回 {new_key: old_key}。"""
+    mapping: Dict[str, str] = {}
+    out: Dict[str, dict] = {}
+    for key, rec in list(items.items()):
+        kind = rec.get("kind") or _kind_of(rec.get("condition"))
+        if kind != KIND_SELL:
+            out[key] = rec
+            continue
+        code = utils.norm_code(rec.get("code") or "")
+        condition = str(rec.get("condition") or "")
+        account = _normalize_sell_account(rec.get("account"), code, cfg)
+        rec["account"] = account
+        new_key = _item_key(today, code, condition, account=account)
+        rec["key"] = new_key
+        if key != new_key:
+            mapping[new_key] = key
+        # 同新 key 冲突时保留已有（后写不覆盖先迁入的）
+        if new_key not in out:
+            out[new_key] = rec
+        else:
+            # 合并 seen_count
+            prev = out[new_key]
+            prev["seen_count"] = max(int(prev.get("seen_count") or 0),
+                                     int(rec.get("seen_count") or 0))
+            if rec.get("active"):
+                prev["active"] = True
+    items.clear()
+    items.update(out)
+    return mapping
+
+
+def ack_position_exits(code: str, account: Optional[str] = None,
+                       cfg: Optional[Config] = None,
+                       now=None, any_account: bool = True) -> dict:
+    """将某代码当日强卖点/预警标记已读（改标 long 且关闭强提醒时用）。
+
+    默认 ``any_account=True``：改标瞬间 feed 里可能仍是旧账户字段，按代码清卖点。
+    """
+    cfg = cfg or load_config()
+    now = now or utils.now()
+    today = utils.today_str(now.date())
+    code = utils.norm_code(code)
+    from tea.portfolio import accounts as accounts_mod
+
+    want_acc = (None if any_account or account is None
+                else accounts_mod.normalize_account(account))
+    feed = load_feed(cfg)
+    if str(feed.get("date") or "") != today:
+        return {"acked": 0, "keys": []}
+    keys = []
+    for rec in feed.get("items") or []:
+        if not isinstance(rec, dict):
+            continue
+        if utils.norm_code(rec.get("code") or "") != code:
+            continue
+        kind = rec.get("kind") or _kind_of(rec.get("condition"))
+        if kind != KIND_SELL:
+            continue
+        if rec.get("condition") not in _SELL_CONDITIONS:
+            continue
+        rec_acc = _normalize_sell_account(rec.get("account"), code, cfg)
+        if want_acc is not None and rec_acc != want_acc:
+            continue
+        keys.append(str(rec.get("key") or ""))
+        # 旧 3 段 key + 双账户 4 段 key 都 ack，避免回迁后再冒出来
+        cond = str(rec.get("condition") or "")
+        keys.append(_legacy_sell_key(today, code, cond))
+        keys.append(_item_key(today, code, cond, account="short"))
+        keys.append(_item_key(today, code, cond, account="long"))
+    keys = sorted({k for k in keys if k})
+    if not keys:
+        return {"acked": 0, "keys": []}
+    return ack(cfg, keys=keys, now=now)
 
 
 def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None,
@@ -367,6 +492,8 @@ def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None
             items[key] = dict(rec, active=False) if (
                 manage_buy or kind == KIND_SELL) else dict(rec)
 
+    # 先迁旧卖点 key，再 upsert，避免同码双仓互相踩
+    key_map = _migrate_sell_keys(items, today, cfg)
     for cand in candidates or []:
         _upsert(items, today, cand, stamp, KIND_SELL, cfg=cfg)
 
@@ -379,8 +506,25 @@ def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None
 
     # 本轮未触发的旧卖点也补 account（历史条目可能缺字段）
     _backfill_sell_accounts(items.values(), cfg)
+    _migrate_sell_keys(items, today, cfg)
 
     acked, ack_times = _ack_entries(cfg, today)
+    # 旧 3 段 key 已读 → 新 4 段 key 也算已读
+    for new_key, old_key in key_map.items():
+        if old_key in acked:
+            acked.add(new_key)
+            if old_key in ack_times and new_key not in ack_times:
+                ack_times[new_key] = ack_times[old_key]
+    for rec in items.values():
+        if (rec.get("kind") or _kind_of(rec.get("condition"))) != KIND_SELL:
+            continue
+        legacy = _legacy_sell_key(today, str(rec.get("code") or ""),
+                                  str(rec.get("condition") or ""))
+        new_key = str(rec.get("key") or "")
+        if legacy in acked and new_key:
+            acked.add(new_key)
+            if legacy in ack_times and new_key not in ack_times:
+                ack_times[new_key] = ack_times[legacy]
     cooldown = stop_ack_cooldown_minutes(cfg)
     reopened = []
     for key, rec in items.items():
