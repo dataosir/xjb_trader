@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+### 持仓 · 双账户 short/long + 长线止损模板（2026-12-01：C 轻量已落地）
+
+短/长线同账本分账户，避免长线套用短线 6%/15%。
+
+- **账本**：`account` + `capital_by_account`；旧仓读时迁移为 `short`
+- **模板**：`position.accounts.long.default_sl_pct=20`，默认无止盈；短线行为不变
+- **提醒**：`alert.long.exit_enabled/near_stop_enabled` 默认 false；长线不用 3% fallback 发强提醒
+- **CLI**：`buy-record`/`pos-add --account`；`pos-edit --account long --apply-defaults`
+- **实盘**：北方稀土 / 紫金矿业已标 `long`，止损 36.0 / 23.696
+- **规格/Plan**：`docs/superpowers/specs|plans/2026-12-01-dual-account-stop-templates*`
+- **自测**：1503/1503
+
 ### 持仓 · 菜单栏修改持仓 / 成本价 + 重启入口（2026-11-27：录错股数或成本不用再删仓重录）
 
 原先修正股数/成本只能 `pos-add` 整条覆盖，会连带清空止损止盈、9 分/身份快照并把阶段改成满仓。

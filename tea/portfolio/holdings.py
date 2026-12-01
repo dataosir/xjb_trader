@@ -10,6 +10,7 @@ from typing import List, Optional
 from tea.config.config_store import Config, load_config
 from tea.core import utils
 from tea.data import Market
+from tea.portfolio import accounts as accounts_mod
 from tea.portfolio import position_alert
 
 SCHEMA = 1
@@ -64,7 +65,8 @@ def format_brief(snapshot: Optional[dict] = None, cfg: Optional[Config] = None) 
         return "\n".join(lines)
     for it in items:
         price = it.get("price")
-        txt = (f"  {it.get('code')} {it.get('name')} {it.get('shares')} 股 "
+        tag = accounts_mod.account_label(it.get("account"))
+        txt = (f"  {tag} {it.get('code')} {it.get('name')} {it.get('shares')} 股 "
                f"成本 {utils.num(it.get('entry'))} 现价 {utils.num(price)}")
         if it.get("quote_error"):
             txt += f"  ⚠ {it.get('quote_error')}"

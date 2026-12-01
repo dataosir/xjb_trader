@@ -351,7 +351,9 @@ def cmd_buy_record(args, cfg: Config) -> int:
                             price=args.price, name=args.name,
                             sl_pct=args.sl, tp_pct=args.tp,
                             replace=args.replace, sync=not args.no_sync,
-                            opened_date=args.date, cfg=cfg, io=io)
+                            opened_date=args.date,
+                            account=getattr(args, "account", None),
+                            cfg=cfg, io=io)
     return 0 if res else 1
 
 
@@ -366,10 +368,13 @@ def cmd_pos_add(args, cfg: Config) -> int:
             name = code
     res = portfolio.add_manual_position(code, name, args.shares, args.price, cfg,
                                         sl_pct=args.sl, tp_pct=args.tp,
-                                        opened_date=args.date)
+                                        opened_date=args.date,
+                                        account=getattr(args, "account", None))
     pos = res["pos"]
     verb = "已更新" if res["updated"] else "已录入"
-    io.say(f"  ✓ {verb} {code} {name}：{args.shares} 股 @ {utils.num(args.price)}"
+    from tea.portfolio import accounts as accounts_mod
+    tag = accounts_mod.account_label(pos.get("account"))
+    io.say(f"  ✓ {verb} {tag} {code} {name}：{args.shares} 股 @ {utils.num(args.price)}"
            f"（成本 {utils.money(args.shares * args.price)}"
            + (f"，建仓日 {pos.get('opened_date')}" if pos.get('opened_date') else "") + "）")
     return 0
@@ -377,19 +382,35 @@ def cmd_pos_add(args, cfg: Config) -> int:
 
 def cmd_pos_edit(args, cfg: Config) -> int:
     io = _io()
+    set_account = getattr(args, "set_account", None) or None
+    # --account 既可定位也可在仅改账户时作为 set；若显式 --set-account 则分开
+    locate = getattr(args, "account", None)
+    apply_defaults = bool(getattr(args, "apply_defaults", False))
+    if set_account is None and locate in ("short", "long") and args.shares is None and args.price is None:
+        # 仅 tea pos-edit CODE --account long [--apply-defaults] → 改标
+        set_account = locate
+        locate = None
     try:
-        pos = portfolio.edit_position(args.code, shares=args.shares,
-                                      entry=args.price, cfg=cfg)
+        pos = portfolio.edit_position(
+            args.code, shares=args.shares, entry=args.price, cfg=cfg,
+            account=locate, set_account=set_account,
+            apply_account_defaults=apply_defaults,
+        )
     except ValueError as exc:
         io.say(f"  ✗ {exc}")
         return 1
     if not pos:
         io.say(f"  持仓中无 {utils.norm_code(args.code)}")
         return 1
-    io.say(f"  ✓ 已修改 {pos.get('code')} {pos.get('name')}：{pos.get('shares')} 股"
+    from tea.portfolio import accounts as accounts_mod
+    tag = accounts_mod.account_label(pos.get("account"))
+    io.say(f"  ✓ 已修改 {tag} {pos.get('code')} {pos.get('name')}：{pos.get('shares')} 股"
            f" @ 成本 {utils.num(pos.get('entry'))}（成本额 {utils.money(pos.get('cost'))}）")
-    io.say(f"    止损 {utils.num(pos.get('stop'))} / 止盈 {utils.num(pos.get('target'))}"
-           " 未改动")
+    if apply_defaults and set_account:
+        io.say(f"    已按 {set_account} 账户模板重算止损 {utils.num(pos.get('stop'))}"
+               f" / 止盈 {utils.num(pos.get('target'))}")
+    else:
+        io.say(f"    止损 {utils.num(pos.get('stop'))} / 止盈 {utils.num(pos.get('target'))}")
     return 0
 
 
@@ -1153,6 +1174,8 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--date", help="建仓日 YYYY-MM-DD（默认今天）")
     pa.add_argument("--sl", type=float, help="止损百分比")
     pa.add_argument("--tp", type=float, help="止盈百分比")
+    pa.add_argument("--account", choices=("short", "long"), default="short",
+                    help="账户 short|long（默认 short）")
     pa.set_defaults(func=cmd_pos_add)
 
     br = sub.add_parser("buy-record", help="记录实盘买入（按股数/总金额；默认加仓加权平均）")
@@ -1164,6 +1187,8 @@ def build_parser() -> argparse.ArgumentParser:
     br.add_argument("--name", help="股票名（默认自动取行情）")
     br.add_argument("--sl", type=float, help="止损百分比（按新均价重算）")
     br.add_argument("--tp", type=float, help="止盈百分比（按新均价重算）")
+    br.add_argument("--account", choices=("short", "long"), default="short",
+                    help="账户 short|long（默认 short）")
     br.add_argument("--replace", action="store_true",
                     help="覆盖原持仓记录（默认加仓加权平均）")
     br.add_argument("--no-sync", action="store_true",
@@ -1171,10 +1196,16 @@ def build_parser() -> argparse.ArgumentParser:
     br.add_argument("--date", help="建仓日 YYYY-MM-DD（默认今天）")
     br.set_defaults(func=cmd_buy_record)
 
-    pe = sub.add_parser("pos-edit", help="修改已登记持仓的股数 / 成本价")
+    pe = sub.add_parser("pos-edit", help="修改已登记持仓的股数 / 成本价 / 账户")
     pe.add_argument("code")
     pe.add_argument("--shares", type=int, help="修正后的持仓股数")
     pe.add_argument("--price", type=float, help="修正后的成本价")
+    pe.add_argument("--account", choices=("short", "long"),
+                    help="定位账户；若只改账户也可写作目标账户")
+    pe.add_argument("--set-account", choices=("short", "long"), dest="set_account",
+                    help="将持仓改标到该账户")
+    pe.add_argument("--apply-defaults", action="store_true",
+                    help="改账户时按新账户模板重算止损/止盈（会提示）")
     pe.set_defaults(func=cmd_pos_edit)
 
     pr = sub.add_parser("pos-rm", help="删除一条持仓记录")

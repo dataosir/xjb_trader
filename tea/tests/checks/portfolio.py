@@ -8,8 +8,10 @@ from typing import TYPE_CHECKING
 from tea.core import utils
 from tea.phases import IO
 from tea.analysis import pricetrack
+from tea.portfolio import accounts as accounts_mod
 from tea.portfolio import alert_feed as af
-from tea.portfolio import portfolio, trades as trades_mod, watch_pool as wp
+from tea.portfolio import portfolio, position_alert as pos_alert
+from tea.portfolio import trades as trades_mod, watch_pool as wp
 from tea.runtime import runner as runner_mod
 
 if TYPE_CHECKING:
@@ -342,6 +344,96 @@ def check_partial_close(t: Suite, cfg: Config) -> None:
              gp2.get("full_shares"))
         trades_mod.close_position(gray_code, 10.5, "灰度清仓", c)
         t.ok("灰度剩余清空后删除", portfolio.find_position(gray_code, c) is None)
+    finally:
+        if old_home is None:
+            os.environ.pop("TEA_HOME", None)
+        else:
+            os.environ["TEA_HOME"] = old_home
+
+
+class _QuoteMarket:
+    """最小行情桩：只实现 get_quote，供账户提醒扫描。"""
+
+    def __init__(self, quotes: dict):
+        self.quotes = quotes
+
+    def get_quote(self, code: str) -> dict:
+        return dict(self.quotes.get(utils.norm_code(code)) or {})
+
+
+def check_account_stops(t: "Suite", cfg: "Config") -> None:
+    """双账户：迁移、长线默认 −20%/无止盈、长线破线默认不进强提醒。"""
+    t.head("持仓 · 双账户止损模板（C）")
+    from tea.config.config_store import Config
+
+    old_home = os.environ.get("TEA_HOME")
+    home = tempfile.mkdtemp(prefix="tea_account_stops_")
+    os.environ["TEA_HOME"] = home
+    try:
+        c = Config({}, path=os.path.join(home, "tea_config.json"))
+        path = c.data_file("capital_state_file")
+        utils.write_json(path, {
+            "capital": 100000.0,
+            "positions": [{
+                "id": "600900-legacy", "code": "600900", "name": "旧仓",
+                "entry": 10.0, "shares": 100, "gray_shares": 100,
+                "confirm_shares": 0, "full_shares": 100, "stage": "full",
+                "sl_pct": 6.0, "tp_pct": 15.0, "stop": 9.4, "target": 11.5,
+            }],
+        })
+        st = portfolio.load_state(c)
+        legacy = st["positions"][0]
+        t.eq("旧仓迁移 account=short", legacy.get("account"), accounts_mod.ACCOUNT_SHORT)
+        t.eq("迁移 capital_by_account.short",
+             float((st.get("capital_by_account") or {}).get("short")), 100000.0)
+        t.eq("迁移 capital_by_account.long",
+             float((st.get("capital_by_account") or {}).get("long")), 0.0)
+
+        long_new = portfolio.record_buy("600901", "长线票", 200, 50.0, c,
+                                        account=accounts_mod.ACCOUNT_LONG)
+        lp = long_new["pos"]
+        t.eq("长线 account", lp.get("account"), accounts_mod.ACCOUNT_LONG)
+        t.eq("长线默认 sl_pct=20", lp.get("sl_pct"), 20.0)
+        t.eq("长线默认无止盈 pct", lp.get("tp_pct"), None)
+        t.eq("长线止损价", lp.get("stop"), 40.0, tol=1e-6)
+        t.eq("长线无止盈价", lp.get("target"), None)
+
+        # 破止损：短线进 candidates，长线默认不进
+        portfolio.add_manual_position("600902", "短线票", 100, 10.0, c,
+                                      sl_pct=6.0, tp_pct=15.0,
+                                      account=accounts_mod.ACCOUNT_SHORT)
+        mk = _QuoteMarket({
+            "600901": {"code": "600901", "name": "长线票", "price": 39.0, "chg_pct": -1.0},
+            "600902": {"code": "600902", "name": "短线票", "price": 9.0, "chg_pct": -1.0},
+            "600900": {"code": "600900", "name": "旧仓", "price": 10.0, "chg_pct": 0.0},
+        })
+        scan = pos_alert.scan_alerts(mk, c)
+        codes = [x.get("code") for x in (scan.get("candidates") or [])]
+        t.ok("短线破止损进入候选", "600902" in codes)
+        t.ok("长线破止损默认不进候选", "600901" not in codes)
+
+        # 长线不用 3% fallback 估线
+        bare = {"code": "600903", "name": "长线无止损", "account": "long",
+                "entry": 10.0, "shares": 100, "stop": None, "target": None,
+                "sl_pct": None, "tp_pct": None}
+        lv = pos_alert.exit_levels(bare, c)
+        t.eq("长线缺止损不 fallback", lv.get("stop"), None)
+        t.ok("长线缺止损标记 missing", lv.get("missing_stop") is True)
+        t.ok("长线无 stop_fallback", lv.get("stop_fallback") is False)
+
+        # 改标 + 套模板
+        portfolio.add_manual_position("600904", "待改标", 100, 20.0, c,
+                                      sl_pct=6.0, tp_pct=15.0,
+                                      account=accounts_mod.ACCOUNT_SHORT,
+                                      apply_defaults=False)
+        edited = portfolio.edit_position(
+            "600904", set_account=accounts_mod.ACCOUNT_LONG,
+            apply_account_defaults=True, cfg=c,
+        )
+        t.eq("改标后 account", edited.get("account"), accounts_mod.ACCOUNT_LONG)
+        t.eq("改标后 sl=20", edited.get("sl_pct"), 20.0)
+        t.eq("改标后无 tp", edited.get("tp_pct"), None)
+        t.eq("改标后 stop", edited.get("stop"), 16.0, tol=1e-6)
     finally:
         if old_home is None:
             os.environ.pop("TEA_HOME", None)

@@ -13,6 +13,8 @@
 | [`INDEX.md`](INDEX.md) | **本文件**：全库文件清单权威源 |
 | [`project-state.md`](project-state.md) | 当前版本 / 进行中 / 下一步（必读必写） |
 | [`CHANGELOG.md`](CHANGELOG.md) | 变更日志（关联 Fxx / tech） |
+| [`superpowers/specs/2026-12-01-dual-account-stop-templates-design.md`](superpowers/specs/2026-12-01-dual-account-stop-templates-design.md) | 设计：双账户持仓 + 分账户止损模板（C 轻量） |
+| [`superpowers/plans/2026-12-01-dual-account-stop-templates.md`](superpowers/plans/2026-12-01-dual-account-stop-templates.md) | 实现 Plan：双账户止损模板（C） |
 
 仓库根另有 [`../RULES.md`](../RULES.md)（实现铁律权威源，不在 `docs/` 内）。
 

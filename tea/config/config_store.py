@@ -716,6 +716,17 @@ DEFAULTS: Dict[str, Any] = {
         "stamp_tax": 0.0005,
         "min_shares": 100,
         "fallback_sl_pct": 3.0,
+        # 分账户默认止损/止盈（C：long 宽止损、默认无止盈；short 不强制模板）
+        "accounts": {
+            "short": {
+                "default_sl_pct": None,
+                "default_tp_pct": None,
+            },
+            "long": {
+                "default_sl_pct": 20.0,
+                "default_tp_pct": None,
+            },
+        },
     },
     # ---------------------------------------------------------- 期望值
     "expectancy": {
@@ -806,6 +817,11 @@ DEFAULTS: Dict[str, Any] = {
         # 距止损预警带：现价进入止损线上方 N% 内只进菜单栏，不发邮件
         "position_near_stop_enabled": True,
         "position_near_stop_pct": 1.0,
+        # 长线账户卖点（C：默认关强提醒；升 A 时打开 exit_enabled）
+        "long": {
+            "exit_enabled": False,
+            "near_stop_enabled": False,
+        },
         # 空列表 = 自动推断：各 notify.* 通道 enabled 且配置齐全即参与
         "channels": [],
         # 菜单栏 feed 是否包含观察池买点；只影响菜单栏，不影响扫描与发信

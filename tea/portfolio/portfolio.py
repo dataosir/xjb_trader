@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from tea.config.config_store import Config, load_config
 from tea.core import utils
+from tea.portfolio import accounts as accounts_mod
 
 STAGE_GRAY = "gray"
 STAGE_FULL = "full"
@@ -21,7 +22,16 @@ def state_path(cfg: Optional[Config] = None) -> str:
 
 
 def empty_state() -> dict:
-    return {"capital": 0.0, "positions": [], "updated_at": None, "history": []}
+    return {
+        "capital": 0.0,
+        "capital_by_account": {
+            accounts_mod.ACCOUNT_SHORT: 0.0,
+            accounts_mod.ACCOUNT_LONG: 0.0,
+        },
+        "positions": [],
+        "updated_at": None,
+        "history": [],
+    }
 
 
 def load_state(cfg: Optional[Config] = None) -> dict:
@@ -29,11 +39,16 @@ def load_state(cfg: Optional[Config] = None) -> dict:
     st = utils.read_json(state_path(cfg), default=None) or empty_state()
     st.setdefault("positions", [])
     st.setdefault("capital", 0.0)
+    st, changed = accounts_mod.migrate_state(st, cfg)
+    if changed:
+        # 读时迁移落盘，避免旧仓长期缺 account
+        save_state(st, cfg)
     return st
 
 
 def save_state(st: dict, cfg: Optional[Config] = None) -> str:
     cfg = cfg or load_config()
+    st, _ = accounts_mod.migrate_state(st, cfg)
     st["updated_at"] = utils.now().strftime("%Y-%m-%d %H:%M:%S")
     return utils.write_json(state_path(cfg), st)
 
@@ -68,16 +83,30 @@ def positions(cfg: Optional[Config] = None) -> List[dict]:
     return load_state(cfg).get("positions", [])
 
 
-def find_position(code: str, cfg: Optional[Config] = None) -> Optional[dict]:
+def find_position(code: str, cfg: Optional[Config] = None,
+                  account: Optional[str] = None) -> Optional[dict]:
+    """按代码查找持仓；account 给定时精确匹配，否则优先 short，再回落任意一笔。"""
     code = utils.norm_code(code)
-    for p in positions(cfg):
-        if p.get("code") == code:
-            return p
-    return None
+    matches = [p for p in positions(cfg)
+               if accounts_mod.position_matches(p, code, account)]
+    if not matches:
+        return None
+    if account is not None:
+        return matches[0]
+    short = next((p for p in matches
+                  if accounts_mod.normalize_account(p.get("account"))
+                  == accounts_mod.ACCOUNT_SHORT), None)
+    return short or matches[0]
 
 
-def has_position(code: str, cfg: Optional[Config] = None) -> bool:
-    return find_position(code, cfg) is not None
+def find_positions(code: str, cfg: Optional[Config] = None) -> List[dict]:
+    code = utils.norm_code(code)
+    return [p for p in positions(cfg) if p.get("code") == code]
+
+
+def has_position(code: str, cfg: Optional[Config] = None,
+                 account: Optional[str] = None) -> bool:
+    return find_position(code, cfg, account=account) is not None
 
 
 # ------------------------------------------------------------------ 9.1 仓位计算
@@ -133,15 +162,18 @@ def fees(amount: float, side: str = "buy", cfg: Optional[Config] = None) -> floa
 # ------------------------------------------------------------------ 持仓变更
 
 def open_position(code: str, name: str, price: float, sizing: dict, ev: Optional[dict] = None,
-                  cfg: Optional[Config] = None, gray_only: bool = True) -> dict:
-    """记录灰度仓（默认只买 30% 灰度，确认后再补 70%）。"""
+                  cfg: Optional[Config] = None, gray_only: bool = True,
+                  account: Optional[str] = None) -> dict:
+    """记录灰度仓（默认只买 30% 灰度，确认后再补 70%）。短线账户默认。"""
     cfg = cfg or load_config()
     st = load_state(cfg)
     shares = sizing["gray_shares"] if gray_only else sizing["full_shares"]
     lv = (ev or {}).get("levels") or {}
+    acc = accounts_mod.normalize_account(account)
     pos = {
         "id": f"{utils.norm_code(code)}-{utils.stamp()}",
         "code": utils.norm_code(code), "name": name,
+        "account": acc,
         "entry": price, "shares": shares,
         "gray_shares": sizing["gray_shares"], "confirm_shares": sizing["confirm_shares"],
         "full_shares": sizing["full_shares"],
@@ -166,28 +198,38 @@ def open_position(code: str, name: str, price: float, sizing: dict, ev: Optional
 def add_manual_position(code: str, name: str, shares: int, entry: float,
                         cfg: Optional[Config] = None, sl_pct: Optional[float] = None,
                         tp_pct: Optional[float] = None,
-                        opened_date: Optional[str] = None) -> dict:
-    """手动录入 / 更新持仓（代码维度幂等，供已在券商实盘买入的票补登）。
+                        opened_date: Optional[str] = None,
+                        account: Optional[str] = None,
+                        apply_defaults: bool = True) -> dict:
+    """手动录入 / 更新持仓（代码+账户幂等，供已在券商实盘买入的票补登）。
 
     与 open_position 的区别：股数/成本由用户直接给定，没有 sizing 计算，
     也没有 9 分共振/身份快照；阶段直接记为满仓，来源标 manual 便于区分。
 
-    幂等：同一代码重复录入不新增，而是覆盖更新股数/成本/名称/止损止盈
+    幂等：同一代码+账户重复录入不新增，而是覆盖更新股数/成本/名称/止损止盈
     （保留 id 与建仓时间），返回 {"pos": ..., "updated": bool}。
     """
     cfg = cfg or load_config()
     code = utils.norm_code(code)
     shares = int(shares)
     entry = float(entry)
+    acc = accounts_mod.normalize_account(account)
+    levels = accounts_mod.resolve_open_levels(
+        code, entry, acc, sl_pct=sl_pct, tp_pct=tp_pct, cfg=cfg,
+        apply_defaults=apply_defaults,
+    )
+    # 显式传入 None 且 apply_defaults=False 时保持空；否则用解析结果
+    if not apply_defaults:
+        levels = accounts_mod.levels_from_pct(entry, code, sl_pct, tp_pct)
     st = load_state(cfg)
     fields = {
         "name": name or code,
+        "account": acc,
         "entry": round(entry, 4), "shares": shares,
         "gray_shares": shares, "confirm_shares": 0, "full_shares": shares,
         "stage": STAGE_FULL,
-        "sl_pct": sl_pct, "tp_pct": tp_pct,
-        "stop": round(entry * (1 - sl_pct / 100.0), 4) if sl_pct else None,
-        "target": round(entry * (1 + tp_pct / 100.0), 4) if tp_pct else None,
+        "sl_pct": levels.get("sl_pct"), "tp_pct": levels.get("tp_pct"),
+        "stop": levels.get("stop"), "target": levels.get("target"),
         "odds": None,
         "half_pos_mult": None,
         "total_score": None, "identity_tier": None, "stage_label": None, "sector_name": None,
@@ -196,7 +238,7 @@ def add_manual_position(code: str, name: str, shares: int, entry: float,
         "source": "manual",
     }
     for p in st["positions"]:
-        if p.get("code") == code:
+        if accounts_mod.position_matches(p, code, acc):
             p.update(fields)
             if opened_date:
                 p["opened_date"] = opened_date
@@ -216,8 +258,9 @@ def add_manual_position(code: str, name: str, shares: int, entry: float,
 def record_buy(code: str, name: str, shares: int, price: float,
                cfg: Optional[Config] = None, sl_pct: Optional[float] = None,
                tp_pct: Optional[float] = None, replace: bool = False,
-               opened_date: Optional[str] = None) -> dict:
-    """登记实盘买入：同代码默认加仓（加权平均成本），replace=True 覆盖原记录。
+               opened_date: Optional[str] = None,
+               account: Optional[str] = None) -> dict:
+    """登记实盘买入：同代码+账户默认加仓（加权平均成本），replace=True 覆盖原记录。
 
     覆盖复用 add_manual_position（保留 id 与建仓时间）；加仓保留原止损/止盈，
     除非显式给出新的 sl_pct/tp_pct（按加仓后的新均价重算）。
@@ -226,23 +269,25 @@ def record_buy(code: str, name: str, shares: int, price: float,
     code = utils.norm_code(code)
     shares = int(shares)
     price = float(price)
+    acc = accounts_mod.normalize_account(account)
     if shares <= 0:
         raise ValueError("买入股数必须大于 0")
     if price <= 0:
         raise ValueError("成交价必须大于 0")
 
     st = load_state(cfg)
-    existing = next((p for p in st.get("positions", []) if p.get("code") == code), None)
+    existing = next((p for p in st.get("positions", [])
+                     if accounts_mod.position_matches(p, code, acc)), None)
     if existing is None:
         res = add_manual_position(code, name, shares, price, cfg,
                                   sl_pct=sl_pct, tp_pct=tp_pct,
-                                  opened_date=opened_date)
+                                  opened_date=opened_date, account=acc)
         return {"pos": res["pos"], "created": True, "replaced": False,
                 "added_shares": shares, "added_amount": round(shares * price, 2)}
     if replace:
         res = add_manual_position(code, name, shares, price, cfg,
                                   sl_pct=sl_pct, tp_pct=tp_pct,
-                                  opened_date=opened_date)
+                                  opened_date=opened_date, account=acc)
         return {"pos": res["pos"], "created": False, "replaced": True,
                 "added_shares": shares, "added_amount": round(shares * price, 2)}
 
@@ -253,6 +298,7 @@ def record_buy(code: str, name: str, shares: int, price: float,
     existing["shares"] = total_shares
     existing["entry"] = round(entry, 4)
     existing["cost"] = round(total_cost, 2)
+    existing["account"] = acc
     existing["fee"] = round(float(existing.get("fee") or 0)
                             + fees(shares * price, "buy", cfg), 2)
     if existing.get("stage") == STAGE_GRAY:
@@ -279,16 +325,18 @@ def record_buy(code: str, name: str, shares: int, price: float,
 
 
 def edit_position(code: str, shares: Optional[int] = None, entry: Optional[float] = None,
-                  cfg: Optional[Config] = None) -> Optional[dict]:
-    """修正已登记持仓的股数 / 成本价（只改账本，不动止损止盈与建仓时间）。
+                  cfg: Optional[Config] = None, account: Optional[str] = None,
+                  set_account: Optional[str] = None,
+                  apply_account_defaults: bool = False) -> Optional[dict]:
+    """修正已登记持仓的股数 / 成本价 / 账户（只改账本；默认不动止损止盈）。
 
-    与 add_manual_position 的区别：缺省字段保持原值，不清 9 分/身份快照，
-    也不重置阶段来源；股数、成本价至少给一个。
+    ``account``：定位哪一笔（同码双仓时必填）。
+    ``set_account``：改账户标签；``apply_account_defaults=True`` 时按新账户模板重算止损止盈。
     """
     cfg = cfg or load_config()
     code = utils.norm_code(code)
-    if shares is None and entry is None:
-        raise ValueError("股数与成本价至少修改一个")
+    if shares is None and entry is None and set_account is None:
+        raise ValueError("股数、成本价与账户至少修改一个")
     if shares is not None:
         shares = int(shares)
         if shares <= 0:
@@ -299,9 +347,14 @@ def edit_position(code: str, shares: Optional[int] = None, entry: Optional[float
             raise ValueError("成本价必须大于 0")
 
     st = load_state(cfg)
-    pos = next((p for p in st.get("positions", []) if p.get("code") == code), None)
-    if pos is None:
+    same_code = [p for p in st.get("positions", []) if p.get("code") == code]
+    if account is None and len(same_code) > 1:
+        raise ValueError(f"{code} 存在多笔账户持仓，请指定 --account")
+    matches = [p for p in same_code
+               if accounts_mod.position_matches(p, code, account)]
+    if not matches:
         return None
+    pos = matches[0]
     if shares is not None:
         pos["shares"] = shares
         if pos.get("stage") == STAGE_GRAY:
@@ -315,6 +368,25 @@ def edit_position(code: str, shares: Optional[int] = None, entry: Optional[float
             pos["confirm_shares"] = 0
     if entry is not None:
         pos["entry"] = round(entry, 4)
+    if set_account is not None:
+        new_acc = accounts_mod.normalize_account(set_account)
+        # 同码目标账户已存在且不是本笔 → 拒绝
+        clash = next(
+            (p for p in st["positions"]
+             if p is not pos and accounts_mod.position_matches(p, code, new_acc)),
+            None,
+        )
+        if clash is not None:
+            raise ValueError(f"{code} 在 {new_acc} 账户已有持仓，无法改标")
+        pos["account"] = new_acc
+        if apply_account_defaults:
+            lv = accounts_mod.resolve_open_levels(
+                code, float(pos.get("entry") or 0), new_acc, cfg=cfg, apply_defaults=True,
+            )
+            pos["sl_pct"] = lv.get("sl_pct")
+            pos["tp_pct"] = lv.get("tp_pct")
+            pos["stop"] = lv.get("stop")
+            pos["target"] = lv.get("target")
     pos["cost"] = round(float(pos.get("entry") or 0) * int(pos.get("shares") or 0), 2)
     pos["last_edited_at"] = utils.now().strftime("%Y-%m-%d %H:%M:%S")
     save_state(st, cfg)
@@ -342,12 +414,16 @@ def add_confirm(code: str, price: float, cfg: Optional[Config] = None) -> Option
     return None
 
 
-def remove_position(code: str, cfg: Optional[Config] = None) -> Optional[dict]:
+def remove_position(code: str, cfg: Optional[Config] = None,
+                    account: Optional[str] = None) -> Optional[dict]:
     cfg = cfg or load_config()
     st = load_state(cfg)
     code = utils.norm_code(code)
+    same = [p for p in st["positions"] if p.get("code") == code]
+    if account is None and len(same) > 1:
+        raise ValueError(f"{code} 存在多笔账户持仓，请指定 account")
     for i, p in enumerate(st["positions"]):
-        if p.get("code") == code:
+        if accounts_mod.position_matches(p, code, account):
             st["positions"].pop(i)
             save_state(st, cfg)
             return p
@@ -357,22 +433,39 @@ def remove_position(code: str, cfg: Optional[Config] = None) -> Optional[dict]:
 def format_positions(cfg: Optional[Config] = None) -> str:
     st = load_state(cfg)
     ps = st.get("positions", [])
+    by_acc = st.get("capital_by_account") or {}
     lines = [f"===== 资金/持仓（总资金 {utils.money(st.get('capital'))}，"
              f"可用 {utils.money(available_cash(cfg))}）====="]
+    if by_acc:
+        lines.append(
+            f"  账户资金 short {utils.money(by_acc.get(accounts_mod.ACCOUNT_SHORT))}　"
+            f"long {utils.money(by_acc.get(accounts_mod.ACCOUNT_LONG))}"
+        )
     if not ps:
         lines.append("  当前空仓")
         return "\n".join(lines)
-    missing = [p for p in ps
-               if p.get("stop") is None and p.get("sl_pct") is None
-               or p.get("target") is None and p.get("tp_pct") is None]
+    missing = []
+    for p in ps:
+        miss_sl = p.get("stop") is None and p.get("sl_pct") is None
+        miss_tp = p.get("target") is None and p.get("tp_pct") is None
+        # 长线默认无止盈，不算缺止盈告警
+        if accounts_mod.normalize_account(p.get("account")) == accounts_mod.ACCOUNT_LONG:
+            if miss_sl:
+                missing.append(p)
+        elif miss_sl or miss_tp:
+            missing.append(p)
     for p in ps:
         warn = " ⚠缺止损/止盈" if p in missing else ""
-        lines.append(f"  {p['code']} {p.get('name')} {p.get('shares')} 股 @ {utils.num(p.get('entry'))} "
-                     f"[{p.get('stage')}] 止损 {utils.pct(p.get('sl_pct'))} 止盈 {utils.pct(p.get('tp_pct'))} "
-                     f"开仓 {p.get('opened_date')}{warn}")
+        tag = accounts_mod.account_label(p.get("account"))
+        lines.append(
+            f"  {tag} {p['code']} {p.get('name')} {p.get('shares')} 股 @ {utils.num(p.get('entry'))} "
+            f"[{p.get('stage')}] 止损 {utils.pct(p.get('sl_pct'))} 止盈 {utils.pct(p.get('tp_pct'))} "
+            f"开仓 {p.get('opened_date')}{warn}"
+        )
     if missing:
-        lines.append("  ⚠ 有持仓未录实际止损/止盈，当前卖点按兜底百分比估算；"
-                     "请用 tea pos-add --sl/--tp 补录，不要凭提醒反推。")
+        lines.append("  ⚠ 有持仓未录实际止损/止盈；短线卖点可能按兜底百分比估算，"
+                     "长线缺止损不发强提醒。请用 tea pos-edit --account / --apply-defaults 或 "
+                     "pos-add --sl/--tp 补录，不要凭提醒反推。")
     return "\n".join(lines)
 
 

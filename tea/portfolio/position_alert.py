@@ -11,6 +11,7 @@ from typing import Dict, Optional
 from tea.config.config_store import Config, load_config
 from tea.core import utils
 from tea.data import Market
+from tea.portfolio import accounts as accounts_mod
 from tea.portfolio import portfolio
 
 CONDITION_STOP = "stop_loss"
@@ -128,9 +129,14 @@ def mark_alert_sent(date: str, code: str, condition: str, cfg: Optional[Config] 
 
 
 def exit_levels(pos: dict, cfg: Optional[Config] = None) -> Dict[str, object]:
-    """取持仓的止损/止盈价；缺失时按成本与百分点反推，止损再兜底默认值。"""
+    """取持仓的止损/止盈价；缺失时按成本与百分点反推。
+
+    短线：仍可用 position.fallback_sl_pct 兜底。
+    长线：不用短线 3% 兜底；缺止损则 missing，不强行估线发提醒。
+    """
     cfg = cfg or load_config()
     code = str(pos.get("code") or "")
+    account = accounts_mod.normalize_account(pos.get("account"))
     entry = float(pos.get("entry") or 0.0)
     stop = pos.get("stop")
     target = pos.get("target")
@@ -147,7 +153,8 @@ def exit_levels(pos: dict, cfg: Optional[Config] = None) -> Dict[str, object]:
         target_basis = f"成本×{float(tp_pct):g}%"
 
     stop_fallback = False
-    if stop is None and entry > 0 and cfg.get("alert.position_fallback_stop", True):
+    if (stop is None and entry > 0 and account == accounts_mod.ACCOUNT_SHORT
+            and cfg.get("alert.position_fallback_stop", True)):
         fallback = float(cfg.get("position.fallback_sl_pct", 3.0))
         stop = utils.round_price_down(entry * (1.0 - fallback / 100.0), code)
         stop_basis = f"默认止损{fallback:g}%（未录止损）"
@@ -155,6 +162,7 @@ def exit_levels(pos: dict, cfg: Optional[Config] = None) -> Dict[str, object]:
 
     return {
         "entry": entry,
+        "account": account,
         "stop": float(stop) if stop is not None else None,
         "target": float(target) if target is not None else None,
         "sl_pct": float(sl_pct) if sl_pct is not None else None,
@@ -244,9 +252,11 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
         entry = float(lv.get("entry") or 0.0)
         shares = int(pos.get("shares") or 0)
         sl_pct = lv.get("sl_pct")
+        account = lv.get("account") or accounts_mod.normalize_account(pos.get("account"))
         holding = {
             "code": code,
             "name": name,
+            "account": account,
             "entry": entry,
             "shares": shares,
             "price": None,
@@ -300,12 +310,18 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None) -
 
         if stop is None and target is None:
             continue
+        is_long = account == accounts_mod.ACCOUNT_LONG
+        long_exit_on = accounts_mod.long_exit_alerts_enabled(cfg)
+        long_near_on = accounts_mod.long_near_stop_enabled(cfg)
+        # C：长线默认不发强提醒/预警；升 A 后由 alert.long.* 打开
+        allow_exit = (not is_long) or long_exit_on
+        allow_near = ((not is_long) and near_enabled) or (is_long and long_near_on)
         # 同一根行情同时越线时按止损优先，与 followthrough._simulate_exit 保守口径一致。
-        if stop is not None and price <= float(stop):
+        if allow_exit and stop is not None and price <= float(stop):
             condition = CONDITION_STOP
-        elif target is not None and price >= float(target):
+        elif allow_exit and target is not None and price >= float(target):
             condition = CONDITION_TARGET
-        elif (near_enabled and near_pct > 0 and stop is not None
+        elif (allow_near and near_pct > 0 and stop is not None
               and price <= float(stop) * (1.0 + near_pct / 100.0)):
             # 距止损预警带：只进菜单栏，不发邮件（runner 侧过滤）。
             condition = CONDITION_NEAR_STOP

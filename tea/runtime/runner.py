@@ -1354,6 +1354,7 @@ def record_buy(code: str, shares: Optional[int] = None, amount: Optional[float] 
                sl_pct: Optional[float] = None, tp_pct: Optional[float] = None,
                replace: bool = False, sync: bool = True,
                opened_date: Optional[str] = None,
+               account: Optional[str] = None,
                cfg: Optional[Config] = None, market: Optional[Market] = None,
                io: Optional[IO] = None) -> Optional[dict]:
     """登记实盘买入：按股数或总金额，默认加仓加权平均。
@@ -1408,10 +1409,13 @@ def record_buy(code: str, shares: Optional[int] = None, amount: Optional[float] 
             name = code
     res = portfolio.record_buy(code, name, shares, price, cfg,
                                sl_pct=sl_pct, tp_pct=tp_pct,
-                               replace=replace, opened_date=opened_date)
+                               replace=replace, opened_date=opened_date,
+                               account=account)
     pos = res["pos"]
     verb = "新录入" if res.get("created") else ("覆盖" if res.get("replaced") else "加仓")
-    io.say(f"  ✓ 已{verb} {code} {pos.get('name')}：本次 {shares} 股 @ {utils.num(price)}"
+    from tea.portfolio import accounts as accounts_mod
+    tag = accounts_mod.account_label(pos.get("account"))
+    io.say(f"  ✓ 已{verb} {tag} {code} {pos.get('name')}：本次 {shares} 股 @ {utils.num(price)}"
            f"（{utils.money(shares * price)}）")
     io.say(f"    当前持仓 {pos.get('shares')} 股 @ 均价 {utils.num(pos.get('entry'))}"
            f"　止损 {utils.num(pos.get('stop'))} / 止盈 {utils.num(pos.get('target'))}")

@@ -30,7 +30,7 @@
 **Out**
 
 - 自动下单 / 自动平仓 / 接券商
-- 复杂组合优化 / 多账户（可用 `TEA_HOME` 沙箱隔离）
+- 复杂组合优化 / 物理双账本文件（可用 `TEA_HOME` 沙箱隔离）；账户用单账本 `account=short|long`
 
 ## 4. 主流程与边界
 
@@ -57,6 +57,12 @@
    快照不变。灰度阶段改股数时 `full_shares = max(原计划, 新股数)`、
    `confirm_shares = full_shares - shares`（新股数达到原计划即归 0），
    继续满足 3/7 不变式；非法股数/价格抛 `ValueError` 且不落盘。
+8. **双账户（C）**：每笔仓 `account=short|long`（缺省/历史迁移为 short）；
+   `capital_by_account` 分户资金。长线默认 `sl_pct=20`、不设止盈；
+   `alert.long.exit_enabled` 默认 false（破线不发强提醒）。  
+   `buy-record`/`pos-add --account`；`pos-edit --account long --apply-defaults` 改标并套模板。  
+   同码双仓时操作须指定账户。详见
+   [`../../superpowers/specs/2026-12-01-dual-account-stop-templates-design.md`](../../superpowers/specs/2026-12-01-dual-account-stop-templates-design.md)。
 
 **边界**：股数/价格以用户输入或现价为准；行情延迟可能导致账本与实盘短暂不一致——以用户确认为准。
 加仓非幂等，重复登记需用 `--replace` 修正；补登不会自动下单或平仓。

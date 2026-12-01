@@ -125,6 +125,7 @@ HIDDEN = [
     "tea.portfolio.alert_feed",
     "tea.portfolio.holdings",
     "tea.portfolio.plan",
+    "tea.portfolio.accounts",
     "tea.portfolio.portfolio",
     "tea.portfolio.position_alert",
     "tea.portfolio.trades",

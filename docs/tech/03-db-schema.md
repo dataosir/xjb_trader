@@ -80,6 +80,13 @@
 
 该文件**只读复盘**，不参与选股、提醒或交易；过期且已回填的记录按 `outcomes.keep_days` 清理。
 
+### 3.1b 资金持仓账本（`capital_state.json`，F09）
+
+- 顶层：`capital`（兼容短线总资金）、`capital_by_account: {short, long}`、`positions[]`
+- 每笔仓新增 `account: "short"|"long"`（缺省读时迁移为 `short`）
+- 长线默认模板见 `position.accounts.long`（`default_sl_pct=20`，默认无止盈）；
+  卖点扫描对 long 默认不发强提醒（`alert.long.exit_enabled=false`）
+
 ### 3.2 持仓行情快照（`holdings_snapshot.json`，F19）
 
 ```json
@@ -92,7 +99,7 @@
   "data_warnings": [],
   "items": [
     {
-      "code": "001337", "name": "四川黄金", "shares": 200, "entry": 31.75,
+      "code": "001337", "name": "四川黄金", "account": "short", "shares": 200, "entry": 31.75,
       "price": 32.40, "chg_pct": 1.2, "pnl": 130.0, "pnl_pct": 2.05,
       "stop": 29.85, "target": 36.51, "sl_pct": 6, "tp_pct": 15,
       "stop_basis": "position", "target_basis": "position",
