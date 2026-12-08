@@ -66,6 +66,8 @@
 9. **长线只读汇总（不改闸）**：`tea stats --account long` → 未平仓 MAE/MFE/水下天数/是否触及止损锚
    + 已平仓 long 流水粗绩效；不进 `signal_outcomes`、不改默认止损。详见
    [`../../superpowers/specs/2026-12-01-long-account-readonly-summary-design.md`](../../superpowers/specs/2026-12-01-long-account-readonly-summary-design.md)。
+10. **分户成本展示**：`tea pos` / 菜单栏持仓按 short|long **分节小计成本与浮动盈亏**；长线旁注「长拿·不按短线盯盘」。
+    评估头与资金摘要写明「短线资金/可用｜长线资金/可用」，不再用裸「总资金」暗示短线。
 
 **边界**：股数/价格以用户输入或现价为准；行情延迟可能导致账本与实盘短暂不一致——以用户确认为准。
 加仓非幂等，重复登记需用 `--replace` 修正；补登不会自动下单或平仓。

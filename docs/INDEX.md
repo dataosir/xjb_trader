@@ -39,7 +39,7 @@
 | [`prd/03-features/F06-lowbuy-eve.md`](prd/03-features/F06-lowbuy-eve.md) | 低吸前夕（只攒样本） | F06 |
 | [`prd/03-features/F07-plan-lifecycle.md`](prd/03-features/F07-plan-lifecycle.md) | 计划写/复核/作废 | F07 |
 | [`prd/03-features/F08-execution-phases.md`](prd/03-features/F08-execution-phases.md) | `run` Phase1→4 | F08 |
-| [`prd/03-features/F09-portfolio-capital.md`](prd/03-features/F09-portfolio-capital.md) | 持仓/资金/3-7 仓 | F09 |
+| [`prd/03-features/F09-portfolio-capital.md`](prd/03-features/F09-portfolio-capital.md) | 持仓/资金/3-7 仓；短长分户成本展示 | F09 |
 | [`prd/03-features/F10-watch-pool.md`](prd/03-features/F10-watch-pool.md) | 观察池 | F10 |
 | [`prd/03-features/F11-review-followthrough.md`](prd/03-features/F11-review-followthrough.md) | review / 种子落盘 / T+n | F11 |
 | [`prd/03-features/F12-reporting-stats.md`](prd/03-features/F12-reporting-stats.md) | 状态/流水/周报/追溯 | F12 |

@@ -335,6 +335,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var historyItems: [AlertItem] = []
     private var holdings: [HoldingItem] = []
     private var capital: Double = 0
+    private var capitalShort: Double = 0
+    private var capitalLong: Double = 0
     private var capitalLoaded = false
     private var holdingsAt = ""
     private var holdingsError = ""
@@ -466,6 +468,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             holdings = []
             capital = 0
+            capitalShort = 0
+            capitalLong = 0
             capitalLoaded = false
             holdingsAt = ""
             holdingsError = ""
@@ -473,6 +477,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         capitalLoaded = true
         capital = asDouble(obj["capital"]) ?? 0
+        if let by = obj["capital_by_account"] as? [String: Any] {
+            capitalShort = asDouble(by["short"]) ?? capital
+            capitalLong = asDouble(by["long"]) ?? 0
+        } else {
+            capitalShort = capital
+            capitalLong = 0
+        }
         let raw = (obj["positions"] as? [[String: Any]]) ?? []
 
         var snapByKey: [String: [String: Any]] = [:]
@@ -607,10 +618,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func addHoldingsSection() {
         guard capitalLoaded || !holdings.isEmpty else { return }
-        let shortN = holdings.filter { $0.account == "short" }.count
-        let longN = holdings.filter { $0.account == "long" }.count
+        let shortHoldings = holdings.filter { $0.account == "short" }
+        let longHoldings = holdings.filter { $0.account == "long" }
+        let shortN = shortHoldings.count
+        let longN = longHoldings.count
+        let shortCost = shortHoldings.reduce(0.0) { $0 + $1.entry * Double($1.shares) }
+        let longCost = longHoldings.reduce(0.0) { $0 + $1.entry * Double($1.shares) }
         let mix = (shortN > 0 || longN > 0)
-            ? " · 短\(shortN) 长\(longN)" : ""
+            ? " · 短\(shortN)/\(moneyText(shortCost)) 长\(longN)/\(moneyText(longCost))" : ""
         let root = NSMenuItem(title: "持仓（\(holdings.count)）\(mix)",
                               action: nil, keyEquivalent: "")
         if !holdingsAt.isEmpty { root.toolTip = "行情快照 \(holdingsAt)" } else {
@@ -627,23 +642,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var shownShortHeader = false
             for holding in holdings {
                 if holding.account == "short", !shownShortHeader, longN > 0 {
-                    sub.addItem(disabled("短线"))
+                    sub.addItem(disabled("短线（成本 \(moneyText(shortCost))）"))
                     shownShortHeader = true
                 }
                 if holding.account == "long", !shownLongHeader {
                     if shortN > 0 { sub.addItem(.separator()) }
-                    sub.addItem(disabled("长线"))
+                    sub.addItem(disabled("长线·长拿（成本 \(moneyText(longCost))）"))
                     shownLongHeader = true
                 }
                 sub.addItem(makeHoldingItem(holding))
             }
         }
         if capitalLoaded {
-            let used = holdings.reduce(0.0) { $0 + $1.entry * Double($1.shares) }
             sub.addItem(.separator())
-            sub.addItem(disabled("总资金 \(moneyText(capital))　可用 \(moneyText(capital - used))"))
-            sub.addItem(disabled("持仓成本 \(moneyText(used))"
-                + (holdingsAt.isEmpty ? "" : "　行情 \(holdingsAt)")))
+            sub.addItem(disabled(
+                "短线资金 \(moneyText(capitalShort))　可用 \(moneyText(capitalShort - shortCost))"))
+            sub.addItem(disabled(
+                "长线资金 \(moneyText(capitalLong))　可用 \(moneyText(capitalLong - longCost))　长拿"))
+            if !holdingsAt.isEmpty {
+                sub.addItem(disabled("行情 \(holdingsAt)"))
+            }
         }
         sub.addItem(.separator())
         let refresh = NSMenuItem(title: "刷新持仓行情", action: #selector(refreshHoldings),

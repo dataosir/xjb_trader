@@ -498,6 +498,22 @@ def check_account_stops(t: "Suite", cfg: "Config") -> None:
         t.ok("短线可用大于总资金-全部占用（长线不挤短线）",
              portfolio.available_cash(c) > 100000.0 - 10000.0 - 20000.0)
 
+        # ---- tea pos 分户成本/浮盈小计（假行情）
+        class _SplitQuoteMarket:
+            def get_quote(self, code, **_kw):
+                px = {"600910": 11.0, "600911": 9.0}.get(str(code), 10.0)
+                return {"code": code, "price": px, "chg_pct": 0.0, "name": code}
+
+        from tea.runtime import runner as runner_mod
+        review = runner_mod.holdings_review(cfg=c, market=_SplitQuoteMarket(), io=None)
+        by = review.get("by_account") or {}
+        t.eq("短线成本小计", float((by.get("short") or {}).get("cost") or 0), 10000.0, tol=1e-6)
+        t.eq("长线成本小计", float((by.get("long") or {}).get("cost") or 0), 20000.0, tol=1e-6)
+        t.eq("短线浮盈小计", float((by.get("short") or {}).get("pnl") or 0), 1000.0, tol=1e-6)
+        t.eq("长线浮盈小计", float((by.get("long") or {}).get("pnl") or 0), -2000.0, tol=1e-6)
+        t.eq("兼容 total_cost=两户之和", float(review.get("total_cost") or 0), 30000.0, tol=1e-6)
+        t.eq("兼容 total_pnl=两户之和", float(review.get("total_pnl") or 0), -1000.0, tol=1e-6)
+
         # ---- 流水带 account
         closed = trades_mod.close_position(
             "600911", 11.0, "清长", c, account=accounts_mod.ACCOUNT_LONG)

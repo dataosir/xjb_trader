@@ -28,9 +28,9 @@ from tea.core import logger as logger_mod, notify, utils
 from tea.core.timing import Timing
 from tea.data import Market
 from tea.phases import IO, Session, phase1, phase2, phase3, phase4, results
-from tea.portfolio import (accumulator, alert_feed, holdings, plan as plan_mod,
-                           portfolio, position_alert, trades as trades_mod,
-                           watch_pool)
+from tea.portfolio import (accounts as accounts_mod, accumulator, alert_feed,
+                           holdings, plan as plan_mod, portfolio, position_alert,
+                           trades as trades_mod, watch_pool)
 from tea.reporting import report as report_mod, seed_trace, weekly
 from tea.screening import gates, screener as screener_mod, seed_report
 
@@ -74,7 +74,12 @@ def run_once(capital: Optional[float] = None, code: Optional[str] = None,
     io.say(f"XJB_TRADE · 准入评估　{s.at}　{s.tm.describe()}")
     io.say("=" * 56)
     io.say(portfolio.format_positions(cfg))
-    io.say(f"  总资金 {utils.money(s.capital)}　可用 {utils.money(s.available)}")
+    short_cap = portfolio.get_capital(cfg, accounts_mod.ACCOUNT_SHORT)
+    short_av = portfolio.available_cash(cfg, accounts_mod.ACCOUNT_SHORT)
+    long_cap = portfolio.get_capital(cfg, accounts_mod.ACCOUNT_LONG)
+    long_av = portfolio.available_cash(cfg, accounts_mod.ACCOUNT_LONG)
+    io.say(f"  短线资金 {utils.money(short_cap)}　可用 {utils.money(short_av)}"
+           f"　｜　长线资金 {utils.money(long_cap)}　可用 {utils.money(long_av)}")
 
     # ---------------------------------------------------------- 2~3. 天气 + 会话门禁
     s.sent = sent if sent is not None else weather(cfg, mk, io=io)
@@ -1524,6 +1529,7 @@ def holdings_review(cfg: Optional[Config] = None, market: Optional[Market] = Non
 
     手动录入的实盘持仓往往没有共振/身份快照，这里把它们和历史 seed_records
     按代码对上，让「我手里的票 vs 程序选过的票」一目了然。
+    成本/浮盈按 short|long **分户小计**，长线标注长拿，避免与短线盯盘混算。
     """
     cfg = cfg or load_config()
     io = io or IO()
@@ -1532,9 +1538,14 @@ def holdings_review(cfg: Optional[Config] = None, market: Optional[Market] = Non
     io.say("=" * 56)
     io.say(f"XJB_TRADE · 持仓盈亏与种子对照　{utils.now().strftime('%Y-%m-%d %H:%M')}")
     io.say("=" * 56)
+    empty_acc = {
+        accounts_mod.ACCOUNT_SHORT: {"cost": 0.0, "pnl": 0.0, "n": 0},
+        accounts_mod.ACCOUNT_LONG: {"cost": 0.0, "pnl": 0.0, "n": 0},
+    }
     if not pos:
         io.say("  当前无持仓。手动录入：`tea pos-add <代码> <股数> <成本价>`")
-        return {"positions": [], "total_pnl": 0.0, "total_cost": 0.0, "matched": 0}
+        return {"positions": [], "total_pnl": 0.0, "total_cost": 0.0,
+                "matched": 0, "by_account": empty_acc}
 
     seed_by_code: Dict[str, List[dict]] = {}
     for r in ft_mod.load_records(cfg):
@@ -1542,58 +1553,121 @@ def holdings_review(cfg: Optional[Config] = None, market: Optional[Market] = Non
     for recs in seed_by_code.values():
         recs.sort(key=lambda x: x.get("date") or "")
 
-    rows: List[dict] = []
-    total_pnl = 0.0
-    total_cost = 0.0
-    matched = 0
+    by_account: Dict[str, Dict[str, Any]] = {
+        accounts_mod.ACCOUNT_SHORT: {"cost": 0.0, "pnl": 0.0, "n": 0},
+        accounts_mod.ACCOUNT_LONG: {"cost": 0.0, "pnl": 0.0, "n": 0},
+    }
+    grouped: Dict[str, List[dict]] = {
+        accounts_mod.ACCOUNT_SHORT: [],
+        accounts_mod.ACCOUNT_LONG: [],
+    }
     for p in pos:
-        code = p.get("code")
-        entry = float(p.get("entry") or 0.0)
-        shares = int(p.get("shares") or 0)
-        cost = round(entry * shares, 2)
-        total_cost += cost
-        cur = chg = None
-        try:
-            q = mk.get_quote(code) or {}
-            cur = q.get("price")
-            chg = q.get("chg_pct")
-        except Exception:
-            q = {}
-        io.say(f"  {code} {p.get('name')}  {shares} 股 @ {utils.num(entry)}"
-               + (f"（{p.get('opened_date')}）" if p.get('opened_date') else ""))
-        pnl = pnl_pct = None
-        if cur is not None and entry:
-            pnl = round((float(cur) - entry) * shares, 2)
-            pnl_pct = round((float(cur) - entry) / entry * 100.0, 2)
-            total_pnl += pnl
-            io.say(f"    现价 {utils.num(cur)}（{utils.hl(utils.pct(chg), utils.sign_color(chg))}）  浮动盈亏 "
-                   f"{utils.hl(utils.money(pnl) + '（' + utils.pct(pnl_pct) + '）', utils.sign_color(pnl))}"
-                   f"（未含卖出手续费）")
-        else:
-            io.say("    现价获取失败，无法计算浮动盈亏")
-        recs = seed_by_code.get(code, [])
-        if not recs:
-            io.say("    · 种子对照：历史种子记录未出现")
-        else:
-            matched += 1
-            buyable = [r for r in recs if r.get("track") == "可买"]
-            show = (buyable or recs)[-3:]
-            for r in show:
-                t1 = r.get("next_chg")
-                t1txt = f"T+1 {t1:+.2f}%" if t1 is not None else "T+1 未回填"
-                mark = "★" if r.get("track") == "可买" else " "
-                track = (utils.hl(r.get("track"), utils.COLOR_SEED)
-                         if r.get("track") == "可买" else r.get("track"))
-                io.say(f"    {mark} {r.get('date')} {track}（{r.get('tier')}）"
-                       f"共振 {r.get('total_score')} {r.get('identity_tier')}"
-                       f"{r.get('identity_score')} {r.get('sector_name')} → {t1txt}")
-        rows.append({"code": code, "name": p.get("name"), "shares": shares,
-                     "entry": entry, "current": cur, "chg": chg,
-                     "pnl": pnl, "pnl_pct": pnl_pct, "seed": recs})
+        acc = accounts_mod.normalize_account(p.get("account"))
+        grouped[acc].append(p)
 
+    rows: List[dict] = []
+    matched = 0
+    section_order = (
+        (accounts_mod.ACCOUNT_SHORT, "短线"),
+        (accounts_mod.ACCOUNT_LONG, "长线（长拿·不按短线盯盘）"),
+    )
+    for acc, title in section_order:
+        items = grouped[acc]
+        if not items:
+            continue
+        io.say(f"── {title} ──")
+        sec_cost = 0.0
+        sec_pnl = 0.0
+        for p in items:
+            code = p.get("code")
+            entry = float(p.get("entry") or 0.0)
+            shares = int(p.get("shares") or 0)
+            cost = round(entry * shares, 2)
+            sec_cost += cost
+            tag = accounts_mod.account_label_cn(acc)
+            cur = chg = None
+            try:
+                q = mk.get_quote(code) or {}
+                cur = q.get("price")
+                chg = q.get("chg_pct")
+            except Exception:
+                q = {}
+            io.say(f"  {tag} {code} {p.get('name')}  {shares} 股 @ {utils.num(entry)}"
+                   + (f"（{p.get('opened_date')}）" if p.get("opened_date") else ""))
+            pnl = pnl_pct = None
+            if cur is not None and entry:
+                pnl = round((float(cur) - entry) * shares, 2)
+                pnl_pct = round((float(cur) - entry) / entry * 100.0, 2)
+                sec_pnl += pnl
+                io.say(
+                    f"    现价 {utils.num(cur)}"
+                    f"（{utils.hl(utils.pct(chg), utils.sign_color(chg))}）  浮动盈亏 "
+                    f"{utils.hl(utils.money(pnl) + '（' + utils.pct(pnl_pct) + '）', utils.sign_color(pnl))}"
+                    f"（未含卖出手续费）")
+            else:
+                io.say("    现价获取失败，无法计算浮动盈亏")
+            recs = seed_by_code.get(code, [])
+            if not recs:
+                io.say("    · 种子对照：历史种子记录未出现")
+            else:
+                matched += 1
+                buyable = [r for r in recs if r.get("track") == "可买"]
+                show = (buyable or recs)[-3:]
+                for r in show:
+                    t1 = r.get("next_chg")
+                    t1txt = f"T+1 {t1:+.2f}%" if t1 is not None else "T+1 未回填"
+                    mark = "★" if r.get("track") == "可买" else " "
+                    track = (utils.hl(r.get("track"), utils.COLOR_SEED)
+                             if r.get("track") == "可买" else r.get("track"))
+                    io.say(f"    {mark} {r.get('date')} {track}（{r.get('tier')}）"
+                           f"共振 {r.get('total_score')} {r.get('identity_tier')}"
+                           f"{r.get('identity_score')} {r.get('sector_name')} → {t1txt}")
+            rows.append({
+                "code": code, "name": p.get("name"), "shares": shares,
+                "entry": entry, "current": cur, "chg": chg,
+                "pnl": pnl, "pnl_pct": pnl_pct, "seed": recs,
+                "account": acc, "cost": cost,
+            })
+        by_account[acc] = {
+            "cost": round(sec_cost, 2),
+            "pnl": round(sec_pnl, 2),
+            "n": len(items),
+        }
+        io.say(
+            f"  {title.split('（')[0]}小计：成本 {utils.money(sec_cost)}，浮动盈亏 "
+            f"{utils.hl(utils.money(round(sec_pnl, 2)), utils.sign_color(sec_pnl))}"
+            f"（未含卖出手续费）　{len(items)} 只")
+
+    total_cost = round(
+        by_account[accounts_mod.ACCOUNT_SHORT]["cost"]
+        + by_account[accounts_mod.ACCOUNT_LONG]["cost"], 2)
+    total_pnl = round(
+        by_account[accounts_mod.ACCOUNT_SHORT]["pnl"]
+        + by_account[accounts_mod.ACCOUNT_LONG]["pnl"], 2)
     seed_c = utils.COLOR_WARN if matched == 0 else utils.COLOR_SEED
-    io.say(f"  合计：成本 {utils.money(total_cost)}，浮动盈亏 "
-           f"{utils.hl(utils.money(round(total_pnl, 2)), utils.sign_color(total_pnl))}（未含卖出手续费）"
-           f"　种子命中 {utils.hl(f'{matched}/{len(pos)}', seed_c)}")
-    return {"positions": rows, "total_pnl": round(total_pnl, 2),
-            "total_cost": round(total_cost, 2), "matched": matched}
+    short_b = by_account[accounts_mod.ACCOUNT_SHORT]
+    long_b = by_account[accounts_mod.ACCOUNT_LONG]
+    if short_b["n"]:
+        io.say(
+            f"  短线合计：成本 {utils.money(short_b['cost'])}，浮动盈亏 "
+            f"{utils.hl(utils.money(short_b['pnl']), utils.sign_color(short_b['pnl']))}"
+            f"（未含卖出手续费）　{short_b['n']} 只")
+    if long_b["n"]:
+        io.say(
+            f"  长线合计：成本 {utils.money(long_b['cost'])}，浮动盈亏 "
+            f"{utils.hl(utils.money(long_b['pnl']), utils.sign_color(long_b['pnl']))}"
+            f"（未含卖出手续费）　{long_b['n']} 只　长拿·不按短线盯盘")
+    io.say(f"  种子命中 {utils.hl(f'{matched}/{len(pos)}', seed_c)}")
+    short_cap = portfolio.get_capital(cfg, accounts_mod.ACCOUNT_SHORT)
+    short_av = portfolio.available_cash(cfg, accounts_mod.ACCOUNT_SHORT)
+    long_cap = portfolio.get_capital(cfg, accounts_mod.ACCOUNT_LONG)
+    long_av = portfolio.available_cash(cfg, accounts_mod.ACCOUNT_LONG)
+    io.say(f"  短线资金 {utils.money(short_cap)}　可用 {utils.money(short_av)}"
+           f"　｜　长线资金 {utils.money(long_cap)}　可用 {utils.money(long_av)}")
+    return {
+        "positions": rows,
+        "total_pnl": total_pnl,
+        "total_cost": total_cost,
+        "matched": matched,
+        "by_account": by_account,
+    }

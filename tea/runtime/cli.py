@@ -340,8 +340,6 @@ def cmd_pos(args, cfg: Config) -> int:
         io.say(holdings.format_brief(snap, cfg))
         return 0
     runner.holdings_review(cfg=cfg, io=io)
-    io.say(f"  总资金 {utils.money(portfolio.get_capital(cfg))}"
-           f"　可用 {utils.money(portfolio.available_cash(cfg))}")
     return 0
 
 
@@ -428,12 +426,17 @@ def cmd_pos_rm(args, cfg: Config) -> int:
 
 def cmd_capital(args, cfg: Config) -> int:
     io = _io()
+    from tea.portfolio import accounts as accounts_mod
     if args.amount is None:
-        io.say(f"总资金 {utils.money(portfolio.get_capital(cfg))}"
-               f"　可用 {utils.money(portfolio.available_cash(cfg))}")
+        short_cap = portfolio.get_capital(cfg, accounts_mod.ACCOUNT_SHORT)
+        short_av = portfolio.available_cash(cfg, accounts_mod.ACCOUNT_SHORT)
+        long_cap = portfolio.get_capital(cfg, accounts_mod.ACCOUNT_LONG)
+        long_av = portfolio.available_cash(cfg, accounts_mod.ACCOUNT_LONG)
+        io.say(f"短线资金 {utils.money(short_cap)}　可用 {utils.money(short_av)}"
+               f"　｜　长线资金 {utils.money(long_cap)}　可用 {utils.money(long_av)}")
         return 0
     portfolio.set_capital(args.amount, cfg)
-    io.say(f"总资金已设为 {utils.money(args.amount)}")
+    io.say(f"短线资金已设为 {utils.money(args.amount)}（默认写 short；长线用 capital_by_account）")
     return 0
 
 
