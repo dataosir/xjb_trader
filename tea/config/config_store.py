@@ -150,6 +150,8 @@ DEFAULTS: Dict[str, Any] = {
         "member_backup_timeout_sec": 5.0,
         # 降级时只扫排名最前的几个行业：同花顺是另一套站点，逐个拉 30 页会触发反爬
         "member_backup_top_sectors": 10,
+        # industry 空时东财补行业名 / 成分反查结果的内存缓存秒数
+        "industry_resolve_cache_sec": 600,
         # 数据源/节点健康冷却（分钟）：探测或请求失败后，下次运行先绕开
         "health_cooldown_min": 30,
         # 报价 / K 线是东财主源（push2 / push2his），同样要走节点池：报价池 3 个、

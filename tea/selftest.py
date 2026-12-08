@@ -520,8 +520,58 @@ def check_sector_backup(t: Suite, cfg: Config) -> None:
     t.eq("不拿备源代码去撞 clist", len(bf2.json_calls), json_before)
     t.ok("sector_context 透传降级标记", ctx.get("degraded") is True)
 
-    # ---- 成分股备源：881xxx 无东财 BK，改用同花顺行业详情页首屏 20 只
+    # ---- industry 空：东财单票补名 → 仍无则前列成分反查
+    from tea.data import sector_resolve as sec_res
     from .data.market import _parse_yi, parse_ths_member_table
+
+    class _IndustryFetcher(_BackupFetcher):
+        def get_json(self, url, params, host_pool=None):
+            if "qt/stock/get" in str(url):
+                self.json_calls.append((url, dict(params or {})))
+                self.stats["requests"] += 1
+                return {"data": {
+                    "f127": "机场航运", "f58": "上海机场",
+                    "f43": 36.5, "f170": 2.0, "f169": 0.7,
+                    "f44": 37.0, "f45": 36.0, "f46": 36.0, "f47": 1000.0,
+                    "f48": 1e8, "f50": 1.0, "f168": 1.0,
+                    "f116": 1e10, "f117": 1e10,
+                }}
+            return super().get_json(url, params, host_pool=host_pool)
+
+    sec_res.clear_caches()
+    bf_ind = _IndustryFetcher()
+    mk_ind = Market(cfg, fetcher=bf_ind)
+    mk_ind.set_clist_down(True)
+    mk_ind.get_sector_ranking(force=True)
+    n_json = len(bf_ind.json_calls)
+    ctx_ind = mk_ind.sector_context({"industry": "", "code": "600009"})
+    t.eq("空 industry 东财补名后找到板块",
+         (ctx_ind.get("found"), ctx_ind.get("name")), (True, "机场航运"))
+    t.ok("东财补名发起了单票报价", len(bf_ind.json_calls) > n_json)
+
+    sec_res.clear_caches()
+    bf_skip = _IndustryFetcher()
+    mk_skip = Market(cfg, fetcher=bf_skip)
+    mk_skip.set_clist_down(True)
+    mk_skip.get_sector_ranking(force=True)
+    n_stock = len([c for c in bf_skip.json_calls if "qt/stock/get" in str(c[0])])
+    mk_skip.sector_context({"industry": "机场航运", "code": "600009"})
+    n_stock2 = len([c for c in bf_skip.json_calls if "qt/stock/get" in str(c[0])])
+    t.eq("已有 industry 不发起东财补名", n_stock2, n_stock)
+
+    sec_res.clear_caches()
+    bf_mem = _BackupFetcher()
+    mk_mem = Market(cfg, fetcher=bf_mem)
+    mk_mem.set_clist_down(True)
+    mk_mem.get_sector_ranking(force=True)
+    ctx_mem = mk_mem.sector_context({"industry": "", "code": "600111"})
+    t.eq("东财补失败后成分反查命中", ctx_mem.get("found"), True)
+    t.eq("成分反查板块名", ctx_mem.get("name"), "煤炭开采加工")
+    t.ok("成分反查带成员",
+         any(m.get("code") == "600111" for m in (ctx_mem.get("members") or [])))
+
+    # ---- 成分股备源：881xxx 无东财 BK，改用同花顺行业详情页首屏 20 只
+
 
     members = parse_ths_member_table(_THS_MEMBER_HTML)
     t.eq("成分页解析并去重", len(members), 4)

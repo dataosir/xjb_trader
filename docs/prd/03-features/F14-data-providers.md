@@ -24,6 +24,7 @@
 - 备源数据**不写东财磁盘缓存**，结果标记 `Market.sector_degraded`；共振分里板块强度按名次给半档（无涨停家数）。
 - 降级日的成分股（有限版）：没有东财 `BK` 码时，改取同花顺行业详情页（`market.member_backup_url`，`881xxx`）首屏成分股作为**观察样本**，默认 `member_backup_pages=1`（每行业 20 只）、只扫排名最前的 `member_backup_top_sectors=10` 个行业（防同花顺反爬）。样本只有流通市值（无总市值）、也不是全量成员，因此：降级日**绝不产生可买**，可买候选一律并入观察，`runner.seed_plan` 不会写次日计划；影子胜率通道同样降为观察；降级结果不写影子池。`member_backup_enabled=False` 时恢复旧行为（直接跳过成分股扫描）。
 - 板块名归一 + 已确认别名（如 `航空机场` ↔ `机场航运`），避免个股 `industry` 与备源行业对不上而丢板块上下文。
+- **industry 空补识别**（2026-12）：腾讯等源报价不带行业时，`sector_context` 先东财单票补 `f127/f100`，仍无则在排名前 `member_backup_top_sectors` 个板块成分里反查代码（`tea/data/sector_resolve.py`）。只补板块上下文，不硬否决、不改报价缓存；结果短缓存 `market.industry_resolve_cache_sec`（默认 600s）。
 - 并行对冲（自适应）：健康时只发一份请求；主源在本会话失手过（`_suspect`）后，下一次同方法请求在宽限期（`hedge_grace_sec`，先给主源）后并行问备源，先回有效数据者胜，总预算 `hedge_max_sec`、分支重试 `hedge_retries`。默认只对冲报价（`hedge_methods=["quote"]`，源对 腾讯/东财）。
 - 对冲方法失败只标疑犯、不熔断（下轮还能并行试）；成功即清除疑犯。抓取器的超时/重试作用域改为线程本地，两条分支互不踩踏。
 
@@ -71,6 +72,7 @@
 | `market.sector_backup_enabled` / `sector_backup_url` / `sector_backup_retries` | 板块排名同花顺备源 |
 | `market.member_backup_enabled` / `member_backup_url` / `member_backup_page_url` | 降级日成分股备源（同花顺行业详情页） |
 | `market.member_backup_pages` / `member_backup_top_sectors` / `member_backup_retries` | 降级样本翻页数、行业上限、重试 |
+| `market.industry_resolve_cache_sec` | industry 空时东财补名/成分反查内存缓存秒数 |
 | `market.hedge_enabled` / `hedge_methods` / `hedge_sources` | 并行对冲开关、方法与源对 |
 | `market.hedge_grace_sec` / `hedge_max_sec` / `hedge_retries` | 对冲宽限期、总预算、分支重试 |
 | `market.use_env_proxy` | 代理 |
@@ -79,6 +81,7 @@
 ## 6. 代码锚点
 
 - `tea/data/market.py` / `fetcher.py` / `cache.py` / `indicators.py`  
+- `tea/data/sector_resolve.py`（industry 空：东财补名 + 前列成分反查）  
 - `tea/data/probe.py` · `tea/data/health.py`（采集前探测 / 跨进程冷却）  
 - `tea/data/providers/*.py` / `base.py`  
 - `tea/core/utils.py` · `limit_up_pct` 等  

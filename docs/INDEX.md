@@ -44,7 +44,7 @@
 | [`prd/03-features/F11-review-followthrough.md`](prd/03-features/F11-review-followthrough.md) | review / 种子落盘 / T+n | F11 |
 | [`prd/03-features/F12-reporting-stats.md`](prd/03-features/F12-reporting-stats.md) | 状态/流水/周报/追溯 | F12 |
 | [`prd/03-features/F13-config-onboarding.md`](prd/03-features/F13-config-onboarding.md) | 配置与向导 | F13 |
-| [`prd/03-features/F14-data-providers.md`](prd/03-features/F14-data-providers.md) | 行情源降级链 | F14 |
+| [`prd/03-features/F14-data-providers.md`](prd/03-features/F14-data-providers.md) | 行情源降级链；industry 空板块补识别 | F14 |
 | [`prd/03-features/F15-quality-selftest.md`](prd/03-features/F15-quality-selftest.md) | 自测 / CI | F15 |
 | [`prd/03-features/F16-watch-alert-notify.md`](prd/03-features/F16-watch-alert-notify.md) | 观察池买点（须当场 PASS）+ 持仓卖点盘中邮件提醒 | F16 |
 | [`prd/03-features/F17-weekly-email-summary.md`](prd/03-features/F17-weekly-email-summary.md) | 每周选股周报邮件 | F17 |

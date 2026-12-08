@@ -925,10 +925,17 @@ class Market:
 
     # -------------------------------------------------- 板块上下文
     def sector_context(self, quote: dict, prefer: Optional[str] = None) -> dict:
-        """解析个股所属板块上下文：板块排名/涨幅/涨停家数/个股板块内排名。"""
-        entry = self.find_sector(prefer or quote.get("industry") or "")
+        """解析个股所属板块上下文：板块排名/涨幅/涨停家数/个股板块内排名。
+
+        industry 为空（腾讯等源）时：东财单票补行业名 → 仍无则前列成分反查。
+        """
+        from tea.data import sector_resolve as _sec_resolve
+
+        entry, members_hint, industry_used = _sec_resolve.resolve_sector_entry(
+            self, quote, prefer=prefer)
         ctx = {
-            "found": False, "bk": None, "name": quote.get("industry") or "",
+            "found": False, "bk": None,
+            "name": industry_used or quote.get("industry") or "",
             "rank": None, "total": None, "chg": None, "up_n": None, "down_n": None,
             "limit_up_count": 0, "member_total": None, "stock_rank": None,
             "stock_rank_pct": None, "up_ratio": None, "members": [],
@@ -937,10 +944,10 @@ class Market:
         }
         if not entry:
             return ctx
-        # 备源（同花顺）的 bk 是 881xxx，不是东财板块代码；拿它去 clist 拉成分股
-        # 只会 404/空表，直接跳过，保留排名/涨幅/家数这些已有字段。
-        members: List[dict] = []
-        if str(entry.get("bk") or "").startswith("BK"):
+        # 备源（同花顺）的 bk 是 881xxx：名称路径不主动拉成分（避免无必要请求）；
+        # 成分反查路径可能已带首屏样本，优先用 hint。东财 BK 仍拉全量成分。
+        members: List[dict] = list(members_hint or [])
+        if not members and str(entry.get("bk") or "").startswith("BK"):
             try:
                 members = self.get_sector_members(entry["bk"])
             except MarketError:
@@ -961,8 +968,9 @@ class Market:
         if members:
             ups = sum(1 for m in members if (m["chg"] or 0) > 0)
             ctx["up_ratio"] = ups / len(members)
+            code = utils.norm_code(str(quote.get("code") or ""))
             for m in members:
-                if m["code"] == quote.get("code"):
+                if m["code"] == code:
                     ctx["stock_rank"] = m["rank"]
                     ctx["stock_rank_pct"] = m["rank"] / len(members)
                     break
