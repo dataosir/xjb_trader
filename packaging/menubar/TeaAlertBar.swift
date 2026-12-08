@@ -869,12 +869,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// 买点菜单登记仅允许当场预审 PASS（与引擎 tea.screening.preflight.VERDICT_PASS 一致）
+    private func alertAllowsBuyRecord(_ alert: AlertItem) -> Bool {
+        alert.kind != "sell" && alert.verdict.uppercased() == "PASS"
+    }
+
     private func makeAlertItem(_ alert: AlertItem, history: Bool = false,
                                warning: Bool = false) -> NSMenuItem {
         let suffix = (alert.isTest ? "（测试）" : "") + (history ? " · 已读" : "")
         let resolved = alert.account.isEmpty ? "short" : normalizeAccount(alert.account)
         let accPrefix = alert.kind == "sell" ? "\(accountTag(resolved)) " : ""
-        let title = "\(accPrefix)\(alert.code) \(alert.name) · \(alert.conditionLabel)\(suffix)"
+        let midLabel: String
+        if alert.kind != "sell", !alert.track.isEmpty {
+            midLabel = "\(alert.track) · \(alert.conditionLabel)"
+        } else {
+            midLabel = alert.conditionLabel
+        }
+        let title = "\(accPrefix)\(alert.code) \(alert.name) · \(midLabel)\(suffix)"
         let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         if warning {
             root.attributedTitle = NSAttributedString(
@@ -918,9 +929,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sub.addItem(disabled("轨道 \(alert.track)"))
             }
         }
-        if alert.kind != "sell" && !history {
+        if alertAllowsBuyRecord(alert) && !history {
             sub.addItem(.separator())
-            // 默认短线；另提供「记为长线」避免长线误进短线池
+            // 仅 PASS 买点可登记；默认短线，另提供「记为长线」避免长线误进短线池
             let byShares = NSMenuItem(title: "记录买入（短线·按股数）…",
                                       action: #selector(recordBuyByShares(_:)), keyEquivalent: "")
             byShares.target = self
@@ -944,6 +955,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             byAmountLong.target = self
             byAmountLong.representedObject = BuyAction(alert: alert, account: "long")
             sub.addItem(byAmountLong)
+        } else if alert.kind != "sell" && !history {
+            sub.addItem(.separator())
+            sub.addItem(disabled("未过筛（预审非 PASS）· 不可记录买入"))
         }
         if !alert.firstSeen.isEmpty || !alert.lastSeen.isEmpty {
             sub.addItem(disabled("首次 \(alert.firstSeen) · 最近 \(alert.lastSeen)"))

@@ -4029,6 +4029,11 @@ def check_watch_alert(t: Suite, c: Config) -> None:
         scan = wp_mod.scan_alerts(market=None, cfg=c)
         t.eq("pullback_ready 扫描出 1 只", len(scan.get("candidates") or []), 1)
         cand0 = scan["candidates"][0]
+        t.eq("候选含 condition", cand0.get("condition"), wp_mod.CONDITION_PULLBACK)
+        t.eq("候选含中文标签", cand0.get("condition_label"), "回踩就绪")
+        sub_one = runner_mod._alert_digest_subject([cand0], [])
+        t.ok("单条买点主题无 None", "None" not in sub_one)
+        t.ok("单条买点主题含回踩就绪", "回踩就绪" in sub_one)
         t.eq("建议挂单价按纪律回踩", cand0.get("order_price"), 11.1)
         t.ok("邮件正文含建议挂单价", "建议挂单价：【11.10】" in (cand0.get("body") or ""))
         t.ok("邮件正文含止损止盈", "止损：【10.50】" in (cand0.get("body") or "")
@@ -4080,7 +4085,7 @@ def check_watch_alert(t: Suite, c: Config) -> None:
         t.ok("失败后可重试", not wp_mod.is_alert_sent(utils.today_str(), TARGET,
                                                       wp_mod.CONDITION_PULLBACK, c))
 
-        # 近失观察轨：不再被资格剔除，回踩就绪时同样发提醒
+        # 近失观察轨：可留池；回踩但未 PASS 不得发买点；当场 PASS 才可提醒
         near_ev = dict(ev_ready)
         near_ev["verdict"] = preflight.VERDICT_NEAR_MISS
         near_ev["total_score"] = 4
@@ -4090,12 +4095,23 @@ def check_watch_alert(t: Suite, c: Config) -> None:
                                                     gap=2)], "removed": []})
         if os.path.exists(state_path):
             os.remove(state_path)
+        preflight.evaluate = lambda *a, **k: near_ev
+        scan_near_miss = wp_mod.scan_alerts(market=None, cfg=c)
+        t.eq("近失未 PASS 不发买点", len(scan_near_miss.get("candidates") or []), 0)
+        c.set("alert.require_pass_for_buy", False)
+        c.save()
+        scan_near_off = wp_mod.scan_alerts(market=None, cfg=c)
+        t.eq("关闭硬闸后近失可出候选", len(scan_near_off.get("candidates") or []), 1)
+        c.set("alert.require_pass_for_buy", True)
+        c.save()
         preflight.evaluate = _eval_ready
         scan_near = wp_mod.scan_alerts(market=None, cfg=c)
-        t.eq("近失观察轨参与回踩提醒", len(scan_near.get("candidates") or []), 1)
+        t.eq("近失轨当场 PASS 可买点", len(scan_near.get("candidates") or []), 1)
+        t.eq("近失 PASS 候选标签", scan_near["candidates"][0].get("condition_label"),
+             "回踩就绪")
         notify_mod.set_test_sender(_fake_sender)
         res_near = runner_mod.watch_alert(cfg=c, market=None, io=None, force=True)
-        t.eq("近失观察轨可发信", len(res_near.get("sent") or []), 1)
+        t.eq("近失轨 PASS 可发信", len(res_near.get("sent") or []), 1)
 
         near_result = {"near_miss": [{
             "code": TARGET, "name": TARGET_NAME,

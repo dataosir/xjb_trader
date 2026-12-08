@@ -6,7 +6,9 @@
 
 **2026-11 扩展（P0）**：只提醒买点、不提醒卖点，等于把「没有只涨不跌的票」当成不会发生。现在同一轮盘中扫描同时检查**当前持仓**：现价跌破止损或触及止盈时发卖点提醒，观察池为空也继续扫持仓；**只提醒，不自动平仓**。
 
-**2026-11 扩展（P1）**：种子邮件此前只含可买/观察/前夕，近失票「看到了但没进池」，用户误以为收到邮件即已纳入跟踪。现在 `seed-plan` 默认把近失写入 `近失观察轨`，并纳入价格跟踪；达到回踩条件同样发买点提醒。邮件/报告会明确标注「已入观察池」或「仅复盘」。
+**2026-11 扩展（P1）**：种子邮件此前只含可买/观察/前夕，近失票「看到了但没进池」，用户误以为收到邮件即已纳入跟踪。现在 `seed-plan` 默认把近失写入 `近失观察轨`，并纳入价格跟踪；邮件/报告会明确标注「已入观察池」或「仅复盘」。
+
+**2026-12 扩展（买点硬闸）**：仅「回踩就绪」曾把近失未过筛误打成买点。现在买点默认还要求**当场预审 `PASS`**（`alert.require_pass_for_buy=true`）；近失可留池观察，未 PASS 不发买入类提醒。
 
 **2026-11 扩展（P2）**：一轮扫描同时触发多只（例如持仓集中回撤）时，逐只发信会把收件箱刷成十几封、且每封都重复「不自动交易」的尾巴。现在**同一轮扫描的买点与卖点合并为一封摘要**：单条时主题仍直说「某某 回踩就绪/止损触发」，多条时主题为「盘中提醒 N 条（买点 a / 卖点 b）」，正文按买点、卖点分节逐条列出；`sent` / `sent_positions` 仍逐条返回，去重状态仍逐条记录，发信失败则整批不写 state、下一分钟重试。分通道结果（email/macos/bark）不影响该口径。
 
@@ -30,10 +32,10 @@
 
 - 新 CLI：`tea watch-alert`（单次扫描，适合 launchd 每分钟触发）  
 - 扫描对象：  
-  - **买点**：`watch_pool.json` 中 `status=active` 的项，含 `近失观察轨`（观察池空时不打这部分行情）；`alert.include_near_miss=false` 可排除近失轨  
+  - **买点**：`watch_pool.json` 中 `status=active` 的项，含 `近失观察轨`（可扫；观察池空时不打这部分行情）；`alert.include_near_miss=false` 可排除近失轨。**发买点还须当场 PASS**  
   - **卖点**：`capital_state.json` 中当前持仓（`alert.position_exit_enabled=true` 时；观察池空也继续扫）  
 - **购买条件**（可配置 `alert.condition`，默认 `pullback_ready`）：  
-  - **`pullback_ready`**（默认）：`watch_pool.pullback_ready()` 三项全满足（回撤 ≥ 配置%、分时 ≤ 配置%、入池天数 ≤ 保留天数），且当日预审**无硬否决**、身份未降级杂毛  
+  - **`pullback_ready`**（默认）：`watch_pool.pullback_ready()` 三项全满足（回撤 ≥ 配置%、分时 ≤ 配置%、入池天数 ≤ 保留天数），且当日预审**无硬否决**、身份未降级杂毛；默认另要求 **`verdict==PASS`**（`alert.require_pass_for_buy`）  
   - **`preflight_pass`**：实时 `preflight.evaluate` 裁决 `PASS`（9 分共振 + 无硬否决 + R:R 达标 + 非杂毛 reject）  
 - **卖出条件**（持仓卖点，条件名固定）：  
   - **`stop_loss`**：现价 ≤ 止损价（优先读持仓 `stop`，缺失时按 `sl_pct` 反推，再缺失按 `position.fallback_sl_pct` 兜底）  
@@ -83,7 +85,7 @@ notify.send_alert → 逐条更新 state → 写 tea.log
 2. **行情频率**：每分钟 × （池内 N 只 + 持仓 M 只）；`market.quote_cache_sec` 缓存减轻压力；两类都空则不请求。  
 3. **密码安全**：SMTP 密码仅存 `tea_config.json`（gitignore），不进仓库、不进日志。  
 4. **发信失败**：记录 ERROR，不更新对应 state（下一分钟可重试）；连续失败不崩溃。  
-5. **低吸前夕轨 / 近失观察轨**：默认参与扫描（与 F10 一致）；`alert.include_eve=false` 排除 `前夕观察轨`，`alert.include_near_miss=false` 排除 `近失观察轨`。近失轨资格复检不走「观察轨须软否决或 PASS」的口径，避免入池即被剔除。  
+5. **低吸前夕轨 / 近失观察轨**：默认参与扫描（与 F10 一致）；`alert.include_eve=false` 排除 `前夕观察轨`，`alert.include_near_miss=false` 排除 `近失观察轨`。近失轨资格复检不走「观察轨须软否决或 PASS」的口径，避免入池即被剔除。近失回踩但预审仍非 PASS 时**不发买点**（可留池）。  
 6. **与 F10 盘后 review 关系**：`review` 仍做收盘复核；本功能只管**盘中**提醒，不替代 `review`。  
 7. **持仓数据质量**：卖点只看 `capital_state.json` 里登记过的持仓；券商实盘已买卖但未 `pos-add` / `close` 的，系统看不到。没录止损时可用默认 3% 兜底，但正文会标注「默认止损」，不假装是原计划止损；兜底止损每天最多一次，不参与 30 分钟冷却。  
 8. **同条件同日一封**：止损、止盈是两个独立条件；同日先触止损再触止盈会各发一封，不互相抑制。
@@ -99,6 +101,7 @@ notify.send_alert → 逐条更新 state → 写 tea.log
 | `alert.include_near_miss` | `true` | 是否扫描近失观察轨 |
 | `seed.near_miss_to_watch` | `true` | 种子扫描后近失是否自动写入近失观察轨（同时影响邮件/报告措辞与价格跟踪） |
 | `alert.require_no_hard_veto` | `true` | pullback 模式下仍要求无硬否决 |
+| `alert.require_pass_for_buy` | `true` | 买点须当场预审 PASS；关闭仅用于回放对照 |
 | `alert.dedupe_per_day` | `true` | 同 code 同日同条件只发一封（买点/止损/止盈各自去重） |
 | `alert.position_stop_realert_min` | `30` | 止损持续触发复提醒间隔（分钟）；0 = 当天只发一次 |
 | `alert.position_target_realert_min` | `30` | 止盈持续触发复提醒间隔（分钟）；0 = 当天只发一次 |
@@ -154,9 +157,10 @@ notify.send_alert → 逐条更新 state → 写 tea.log
 - [x] launchd 安装脚本可加载 `com.tea.watch-alert`  
 - [x] 买点邮件正文含：代码、名称、轨道、条件类型、当前价、**建议挂单价**（乖离自适应纪律回踩；高乖离 MA20 仅参考；止损/止盈按挂单价重算）、**计划止盈路径 T+1/T+2/T+3**（挂单价→止盈价线性拆分；复盘对照，非概率；核心数字用【】强调）、分时、回撤、提示「请手动 eval/run，不自动下单」  
 - [x] 卖点邮件正文含：代码、名称、条件（止损/止盈）、成本、现价、浮动盈亏、R 倍数、止损/止盈价与来源、建仓日/持有天数，提示「请手动 `tea close`，不自动卖出」
-- [x] 近失自动入 `近失观察轨`：资格复检不剔除、参与 `scan_alerts` 发信；`alert.include_near_miss=false` 可排除
+- [x] 近失自动入 `近失观察轨`：资格复检不剔除；可参与扫描，但买点默认须当场 PASS；`alert.include_near_miss=false` 可排除
 - [x] 近失纳入 `price_track`；种子邮件含近失段落，主题不再把「仅近失」误标为空仓
-- [x] 买点候选（`pullback_ready` / `preflight_pass`）同步进入 F19 菜单栏 feed；`alert.feed_include_buy=false` 可只保留卖点
+- [x] 买点候选（`pullback_ready` / `preflight_pass` 且 PASS）同步进入 F19 菜单栏 feed；`alert.feed_include_buy=false` 可只保留卖点
+- [x] `alert.require_pass_for_buy`：NEAR_MISS + 回踩就绪不进买点；候选带 `condition`/`condition_label`；摘要主题无 `None`
 - [x] `seed.near_miss_to_watch=false` 时邮件/报告明确「仅复盘，不入观察池」
 
 ## 8. 已知缺口 / 待迭代

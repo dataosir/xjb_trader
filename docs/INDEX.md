@@ -46,10 +46,10 @@
 | [`prd/03-features/F13-config-onboarding.md`](prd/03-features/F13-config-onboarding.md) | 配置与向导 | F13 |
 | [`prd/03-features/F14-data-providers.md`](prd/03-features/F14-data-providers.md) | 行情源降级链 | F14 |
 | [`prd/03-features/F15-quality-selftest.md`](prd/03-features/F15-quality-selftest.md) | 自测 / CI | F15 |
-| [`prd/03-features/F16-watch-alert-notify.md`](prd/03-features/F16-watch-alert-notify.md) | 观察池买点 + 持仓卖点盘中邮件提醒 | F16 |
+| [`prd/03-features/F16-watch-alert-notify.md`](prd/03-features/F16-watch-alert-notify.md) | 观察池买点（须当场 PASS）+ 持仓卖点盘中邮件提醒 | F16 |
 | [`prd/03-features/F17-weekly-email-summary.md`](prd/03-features/F17-weekly-email-summary.md) | 每周选股周报邮件 | F17 |
 | [`prd/03-features/F18-push-notify.md`](prd/03-features/F18-push-notify.md) | 观察池即时 Push（macOS / Bark） | F18 |
-| [`prd/03-features/F19-menubar-alerts.md`](prd/03-features/F19-menubar-alerts.md) | 菜单栏盘中提醒（买点+卖点：常驻计数 + 分节明细 + 已读 + 当天历史） | F19 |
+| [`prd/03-features/F19-menubar-alerts.md`](prd/03-features/F19-menubar-alerts.md) | 菜单栏盘中提醒（买点仅 PASS 可登记买入；卖点/预警/历史） | F19 |
 | [`prd/03-features/F20-signal-outcomes-calibration.md`](prd/03-features/F20-signal-outcomes-calibration.md) | 信号结果账本（提醒/淘汰/扫描 T+1/3/5）+ 校准/反事实看板 | F20 |
 | [`prd/04-nfr-constraints.md`](prd/04-nfr-constraints.md) | 非功能硬约束 | NFR |
 | [`prd/05-roadmap-backlog.md`](prd/05-roadmap-backlog.md) | 现行迭代 backlog | backlog |

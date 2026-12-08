@@ -759,6 +759,8 @@ def _format_sell(r: dict) -> str:
 
 def _format_buy(r: dict) -> str:
     label = r.get("condition_label") or r.get("condition")
+    track = r.get("track") or ""
+    mid = f"{track} · {label}" if track else label
     state = "" if r.get("active", True) else " · 已回稳"
     basis = r.get("order_basis") or ""
     order = (f"　挂单 {utils.num(r.get('order_price'))}"
@@ -772,7 +774,7 @@ def _format_buy(r: dict) -> str:
     pullback = ""
     if isinstance(pb, dict) and pb.get("drop") is not None:
         pullback = f"　回撤 {utils.pct(pb.get('drop'))}（{pb.get('days')} 天）"
-    return (f"  ● {r.get('code')} {r.get('name')} · {label}{state}"
+    return (f"  ● {r.get('code')} {r.get('name')} · {mid}{state}"
             f"　现价 {utils.num(r.get('price'))}（分时 {_intraday_text(r.get('intraday'))}）"
             f"{order}"
             f"　止损 {utils.num(r.get('stop'))} / 止盈 {utils.num(r.get('target'))}"

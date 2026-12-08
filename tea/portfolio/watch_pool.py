@@ -306,6 +306,12 @@ def mark_alert_sent(date: str, code: str, condition: str, cfg: Optional[Config] 
     save_alert_state(state, cfg)
 
 
+def _alert_condition_label(condition: str) -> str:
+    if condition == CONDITION_PREFLIGHT:
+        return "预审通过"
+    return "回踩就绪"
+
+
 def _passes_alert_filters(item: dict, ev: dict, condition: str,
                           cfg: Config) -> tuple:
     """返回 (是否触发, 原因/详情 dict)。"""
@@ -326,6 +332,15 @@ def _passes_alert_filters(item: dict, ev: dict, condition: str,
     pb = pullback_ready(item, ev, cfg)
     if not pb.get("ready"):
         return False, {"pullback": pb, "reason": pb.get("hint")}
+    # 买点硬闸：回踩就绪仍须当场预审 PASS，避免近失/观察轨误导成可买
+    if cfg.get("alert.require_pass_for_buy", True):
+        if ev.get("verdict") != preflight.VERDICT_PASS:
+            return False, {
+                "pullback": pb,
+                "verdict": ev.get("verdict"),
+                "total_score": ev.get("total_score"),
+                "reason": f"预审未 PASS（{ev.get('verdict') or '—'}）",
+            }
     return True, {"pullback": pb, "condition": CONDITION_PULLBACK}
 
 
@@ -473,7 +488,7 @@ def format_alert_body(candidate: dict, condition: str) -> str:
     lines = [
         f"标的：{candidate.get('code')} {candidate.get('name')}",
         f"轨道：{candidate.get('track')}",
-        f"提醒条件：{condition}",
+        f"提醒条件：{candidate.get('condition_label') or condition}",
         f"现价：{utils.num(price)}",
         f"分时位置：{('%.0f%%' % (intr * 100)) if intr is not None else '—'}",
     ]
@@ -539,7 +554,10 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None,
         quote = ev.get("quote") or {}
         order_hint = suggest_limit_price(ev, condition, cfg)
         levels = ev.get("levels") or {}
+        label = _alert_condition_label(condition)
         rec.update({
+            "condition": condition,
+            "condition_label": label,
             "price": quote.get("price"),
             "intraday": ev.get("intraday"),
             "total_score": ev.get("total_score"),
@@ -554,6 +572,8 @@ def scan_alerts(market: Optional[Market] = None, cfg: Optional[Config] = None,
             "levels": levels,
             "body": format_alert_body({
                 **rec,
+                "condition": condition,
+                "condition_label": label,
                 "pullback": detail.get("pullback"),
                 "verdict": ev.get("verdict"),
                 "total_score": ev.get("total_score"),

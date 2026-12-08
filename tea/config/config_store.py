@@ -805,6 +805,8 @@ DEFAULTS: Dict[str, Any] = {
         "include_eve": True,
         "include_near_miss": True,
         "require_no_hard_veto": True,
+        # 买点提醒必须当场预审 PASS；近失/未过筛只观察，不发买入类提醒
+        "require_pass_for_buy": True,
         "dedupe_per_day": True,
         # 观察池空时仍扫持仓；持仓无止损时按 position.fallback_sl_pct 兜底
         "position_exit_enabled": True,

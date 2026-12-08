@@ -888,11 +888,13 @@ def _alert_digest_subject(watch_items: List[dict], pos_items: List[dict]) -> str
         if watch_items:
             c = watch_items[0]
             tag = _item_tag(c, default_short=True)
-            label = c.get("condition")
-        else:
-            c = pos_items[0]
-            tag = _item_tag(c, default_short=False)
-            label = c.get("condition_label") or c.get("condition")
+            label = c.get("condition_label") or c.get("condition") or "买点"
+            track = c.get("track") or ""
+            mid = f"{track}·{label}" if track else str(label)
+            return f"{tag} {c.get('name') or c.get('code')} {mid} 提醒"
+        c = pos_items[0]
+        tag = _item_tag(c, default_short=False)
+        label = c.get("condition_label") or c.get("condition") or "卖点"
         return f"{tag} {c.get('name') or c.get('code')} {label} 提醒"
 
     short_n = 0
@@ -931,9 +933,12 @@ def _alert_digest_body(watch_items: List[dict], pos_items: List[dict]) -> str:
     """把本轮所有待提醒条目拼成一封邮件，纪律提示分节保留。"""
     lines = [f"TEA 盘中提醒 {utils.now().strftime('%Y-%m-%d %H:%M')}"]
     if watch_items:
-        lines += ["", "====== 买点（请人工 eval/run，引擎不自动买入）======"]
+        lines += ["", "====== 买点（须当场 PASS；请人工 eval/run，引擎不自动买入）======"]
         for c in watch_items:
-            lines += ["", f"── {c.get('code')} {c.get('name')}（{c.get('condition')}）──",
+            label = c.get("condition_label") or c.get("condition") or "买点"
+            track = c.get("track") or ""
+            mid = f"{track}·{label}" if track else str(label)
+            lines += ["", f"── {c.get('code')} {c.get('name')}（{mid}）──",
                       str(c.get("body") or "")]
     if pos_items:
         lines += ["", "====== 卖点（请手动 tea close，引擎不自动卖出）======"]

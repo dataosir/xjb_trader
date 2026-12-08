@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 纪律 · 买点提醒必须当场 PASS（2026-12-08）
+
+- **硬闸**：`alert.require_pass_for_buy=true`（默认）；`pullback_ready` 还须预审 `PASS`，近失/未过筛不发买入类提醒
+- **主题**：观察池候选补 `condition`/`condition_label`，摘要主题不再出现字面量 `None`
+- **菜单栏**：仅 PASS 买点显示「记录买入」；非 PASS 提示不可登记；行文案带轨道
+- **自测**：NEAR_MISS + 回踩 → 候选 0；PASS → 仍可发；关闭硬闸可回放对照；顺带把 F20 outcomes 自测信号日挪进 180 天保留窗，避免落选抽样被 since 滤掉导致 KeyError 中断全套
+
 ### 修复 · 兜底止损只给明确短线 + 清理旧长线 3% 记录（2026-12-01）
 
 - **逻辑**：`exit_levels` 的 3% 兜底止损仅对**明确 `account=short`** 生效；账户缺失/未知不再默认按短线套 3%，避免未打标的长线被误报「止损触发」

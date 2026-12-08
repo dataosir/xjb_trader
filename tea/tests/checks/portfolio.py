@@ -569,8 +569,17 @@ def check_account_stops(t: "Suite", cfg: "Config") -> None:
         }])
         t.ok("单条卖点主题含[长]", sub1.startswith("[长]"))
         t.ok("单条卖点主题含名称", "长线票" in sub1)
+        sub_buy = runner_mod._alert_digest_subject([{
+            "code": "600902", "name": "买点票", "track": "观察轨",
+            "condition": "pullback_ready", "condition_label": "回踩就绪",
+            "verdict": "PASS",
+        }], [])
+        t.ok("单条买点主题含回踩就绪", "回踩就绪" in sub_buy)
+        t.ok("单条买点主题含轨道", "观察轨" in sub_buy)
+        t.ok("单条买点主题无 None", "None" not in sub_buy)
         sub2 = runner_mod._alert_digest_subject([{
-            "code": "600902", "name": "买点票", "condition": "回踩买点",
+            "code": "600902", "name": "买点票", "condition": "pullback_ready",
+            "condition_label": "回踩就绪",
         }], [{
             "code": "600901", "name": "长线票", "account": "long",
             "condition_label": "止损触发",
