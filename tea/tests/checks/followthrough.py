@@ -27,6 +27,7 @@ def check_winrate_seed_fields(t: Suite, cfg: Config) -> None:
     t.eq("winrate_gate 落盘", rec.get("winrate_gate"), "过热阶段 → 降级观察")
     t.eq("winrate_detail 落盘", "板块排名2" in (rec.get("winrate_detail") or ""), True)
     t.eq("winrate_would_buy 落盘", rec.get("winrate_would_buy"), True)
+    t.eq("记录时现价标为扫描价", rec.get("pick_price_basis"), ft_mod.BASIS_SCAN)
 
 
 def check_mode_channel_stats(t: Suite, cfg: Config) -> None:
@@ -186,21 +187,40 @@ def check_backfill_dual_base(t: Suite, cfg: Config) -> None:
             "date": "2026-08-10", "code": "600452", "name": "双基准",
             "chg_pct": 7.41, "close": 10.0, "sl_pct": 5.0, "tp_pct": 10.0,
             "data_status": ft.STATUS_VALID, "next_chg": None, "result": None,
+        }, {
+            "date": "2026-08-10", "code": "600453", "name": "扫描价",
+            "price": 9.8, "pick_close": 9.8, "pick_price_basis": ft.BASIS_SCAN,
+            "chg_pct": 7.41, "close": 9.8, "sl_pct": 5.0, "tp_pct": 10.0,
+            "data_status": ft.STATUS_VALID, "next_chg": None, "result": None,
         }], cfg, merge_disk=False)
         upd = ft.update_results(_Market(), cfg)
-        t.eq("双基准样本已回填", upd.get("updated"), 1)
+        t.eq("双基准样本已回填", upd.get("updated"), 2)
         rec = next(r for r in ft.load_records(cfg) if r.get("code") == "600452")
+        t.eq("旧样本选票来源标记", rec.get("pick_price_basis"),
+             ft.BASIS_PREV_CLOSE_PROXY)
         t.eq("记录日收盘基准落盘", rec.get("base_close"), 10.0)
         t.eq("选票价基准落盘", rec.get("base_entry"), 9.31)
         t.eq("收益按收盘起算", rec.get("chg_t3"), 5.0)
-        t.eq("选票口径 T+3 低点", rec.get("low_t3"), -5.48)
+        t.eq("代理价不参与选票口径低点", rec.get("low_t3"), None)
+        t.eq("代理价不参与选票口径高点", rec.get("high_t3"), None)
+        t.eq("代理价不参与选票口径止损", rec.get("exit_t3"), None)
         t.eq("收盘口径 T+3 低点", rec.get("lowc_t3"), -12.0)
-        t.ok("收盘口径不高于选票口径", rec["lowc_t3"] < rec["low_t3"])
-        t.eq("选票口径 T+3 高点", rec.get("high_t3"), 16.0)
         t.eq("收盘口径 T+3 高点", rec.get("highc_t3"), 8.0)
-        t.eq("选票口径止损撮合", rec.get("exit_t3"), -5.0)
         t.eq("收盘口径止损撮合", rec.get("exitc_t3"), -5.0)
-        t.eq("版本升到 v3", rec.get("backfill_ver"), ft.BACKFILL_VER)
+        t.eq("版本升到 v4", rec.get("backfill_ver"), ft.BACKFILL_VER)
+
+        scan = next(r for r in ft.load_records(cfg) if r.get("code") == "600453")
+        t.eq("扫描价来源保留", scan.get("pick_price_basis"), ft.BASIS_SCAN)
+        t.eq("扫描价不被昨收覆盖", scan.get("pick_close"), 9.8)
+        t.eq("扫描价基准落盘", scan.get("base_entry"), 9.8)
+        t.eq("扫描口径 T+3 低点", scan.get("low_t3"), -10.2)
+        t.eq("扫描口径 T+3 高点", scan.get("high_t3"), 10.2)
+        t.eq("扫描口径止损撮合", scan.get("exit_t3"), -5.0)
+        t.eq("扫描样本收盘口径止损", scan.get("exitc_t3"), -5.0)
+
+        st = ft.exit_stats(cfg)
+        t.eq("成交统计走收盘口径", st.get("exitc_t3", {}).get("n"), 2)
+        t.eq("成交统计不再出昨收口径", "exit_t3" in st, False)
         upd2 = ft.update_results(_Market(), cfg)
         t.eq("同版本二次回填不重复", upd2.get("updated"), 0)
     finally:

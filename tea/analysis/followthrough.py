@@ -7,8 +7,10 @@
 落盘的结构没有 pass_threshold / scoring_dims / mode，参与归因只会让「过没过线」
 无法复核。这些旧样本标 ``legacy`` 后仍保留行情回填值，但不进分子分母。
 
-另把「按收盘卖出」的结果和「按止损/止盈挂单成交」的结果区分开（``exit_t*``）：
-持有期涨幅为正不等于能赚到钱，同一条记录按 6% 止损挂单可能已经是 -6%。
+另把「按收盘卖出」的结果和「按止损/止盈挂单成交」的结果区分开：
+``exitc_t*`` 以记录日收盘为买入基准（默认统计口径）；``exit_t*`` 只对
+``scan``/``actual``/``rolled`` 的信号价/成交价模拟。旧样本只有昨收代理价时
+``exit_t*`` 为空，不参与成交统计，避免把选股日涨幅当成持仓收益。
 """
 from __future__ import annotations
 
@@ -37,6 +39,12 @@ def load_records(cfg: Optional[Config] = None) -> List[dict]:
     return utils.read_jsonl(records_path(cfg))
 
 
+def entry_basis(rec: dict) -> str:
+    """归一化选票价来源；旧 recorded/derived 兼容为 scan/prev_close_proxy。"""
+    raw = str(rec.get("pick_price_basis") or "")
+    return _BASIS_ALIASES.get(raw, raw)
+
+
 #: 结构性字段缺失（gate 门槛 / 通道标记）的样本视为无效：它们来自 2026-08 之前的
 #: 落盘结构，没有 pass_threshold、scoring_dims、mode，参与归因只会让「过没过线」
 #: 无法复核。数据本身留着（T+N 回填是真实行情），只是统计时不进分子分母。
@@ -46,7 +54,19 @@ STATUS_LEGACY = "legacy"
 #: 回填算法版本。字段/口径改动时 +1：旧样本会在下一次 review 强制重算一次，
 #: 版本一致且字段齐全的样本不再每天重抓 120 根 K 线。
 #: v3：显式落盘 base_close/base_entry，并补收盘口径 lowc/highc/exitc，供跨模块对账。
-BACKFILL_VER = 3
+#: v4：扫描价不再被昨收覆盖；旧 derived 归一为 prev_close_proxy，且不参与成交口径统计；
+#: 统计默认改用收盘口径 exitc_*。
+BACKFILL_VER = 4
+
+#: 选票价来源。scan=记录时现价（信号价）；actual=真实成交价；rolled=非交易日顺延收盘；
+#: prev_close_proxy=旧样本按「收盘 /(1+涨幅)」回推的昨收，只作溯源，不参与成交统计。
+#: 旧字段 recorded/derived 读时归一化到 scan/prev_close_proxy。
+BASIS_SCAN = "scan"
+BASIS_ACTUAL = "actual"
+BASIS_ROLLED = "rolled"
+BASIS_PREV_CLOSE_PROXY = "prev_close_proxy"
+_BASIS_ALIASES = {"recorded": BASIS_SCAN, "derived": BASIS_PREV_CLOSE_PROXY}
+_SIGNAL_BASES = {BASIS_SCAN, BASIS_ACTUAL, BASIS_ROLLED}
 
 #: 扫描数据质量。degraded 的样本不进入胜率归因，避免「网络缺数」被当成选股结果。
 QUALITY_OK = "ok"
@@ -59,12 +79,13 @@ _HORIZON_RESULTS = (("next_chg", "result_t1"), ("chg_t2", "result_t2"),
 #: 成交价模拟的两条挂单：跌破止损按止损价成交，盘中最高价触及止盈按止盈价成交。
 #: 记录里只有收盘价，所以模拟出来的 ``low_t*`` / ``high_t*`` 是下限/上限——用它们
 #: 判断「会不会被打出去」只会误判成更差，恰好是保守方向。
-_EXIT_FIELDS = ("exit_t1", "exit_t2", "exit_t3", "exit_t5",
-                "low_t1", "low_t2", "low_t3", "low_t5",
-                "high_t1", "high_t2", "high_t3", "high_t5",
-                "exitc_t1", "exitc_t2", "exitc_t3", "exitc_t5",
-                "lowc_t1", "lowc_t2", "lowc_t3", "lowc_t5",
-                "highc_t1", "highc_t2", "highc_t3", "highc_t5")
+_SIGNAL_FIELDS = ("exit_t1", "exit_t2", "exit_t3", "exit_t5",
+                  "low_t1", "low_t2", "low_t3", "low_t5",
+                  "high_t1", "high_t2", "high_t3", "high_t5")
+_CLOSE_FIELDS = ("exitc_t1", "exitc_t2", "exitc_t3", "exitc_t5",
+                 "lowc_t1", "lowc_t2", "lowc_t3", "lowc_t5",
+                 "highc_t1", "highc_t2", "highc_t3", "highc_t5")
+_EXIT_FIELDS = _SIGNAL_FIELDS + _CLOSE_FIELDS
 
 
 def record_status(r: dict) -> str:
@@ -323,10 +344,10 @@ def record_seed(entries: List[dict], cfg: Optional[Config] = None,
                            or compute_shadow_tag(
                                e.get("stage"), e.get("sector_rank"),
                                e.get("pick_sector_rank"))),
-            # 选票时的现价只是「盘中价」，收盘可能差几个点。回填会用记录日 K 线收盘
-            # 按涨幅重推出真实选票价并标 basis=derived；这里保留盘中价只作无 K 线时的兜底。
+            # 记录时现价是信号价，回填保留它作为 scan 基准；不再用昨收覆盖。
+            # 只有旧样本完全没有现价时，回填才落 prev_close_proxy 兜底。
             "pick_close": e.get("price"),
-            "pick_price_basis": "recorded" if e.get("price") is not None else None,
+            "pick_price_basis": BASIS_SCAN if e.get("price") is not None else None,
             "close": e.get("price"), "next_chg": None, "result": None,
             "result_t1": None, "result_t2": None, "result_t3": None, "result_t5": None,
             "data_status": STATUS_VALID,
@@ -343,13 +364,21 @@ def record_seed(entries: List[dict], cfg: Optional[Config] = None,
         idx = by_key[key]
         old = recs[idx]
         if _should_replace_record(old, rec, scan_anchor or ""):
-            # 选票价只认第一次：主扫描升级轨道时价格会变，回填基准若跟着漂，
-            # 「从选票当天收盘算起」就变成了「从最后一次扫描价算起」。
-            rec["pick_close"] = old.get("pick_close") or old.get("close")
-            rec["pick_price_basis"] = old.get("pick_price_basis")
-            rec["backfill_ver"] = old.get("backfill_ver")
-            rec["backfill_date"] = old.get("backfill_date")
-            rec["backfill_note"] = old.get("backfill_note")
+            # 选票价尽量只认第一次：主扫描升级轨道时价格会变，回填基准若跟着漂，
+            # 就变成了「从最后一次扫描价算起」。但旧样本的昨收代理价不能压过
+            # 新落盘的 scan 价，否则会把可追溯的信号价永久丢掉。
+            old_basis = entry_basis(old)
+            new_basis = entry_basis(rec)
+            keep_old_base = (old_basis in _SIGNAL_BASES
+                             or new_basis not in _SIGNAL_BASES)
+            if keep_old_base:
+                rec["pick_close"] = old.get("pick_close") or old.get("close")
+                rec["pick_price_basis"] = old.get("pick_price_basis")
+                rec["backfill_ver"] = old.get("backfill_ver")
+                rec["backfill_date"] = old.get("backfill_date")
+                rec["backfill_note"] = old.get("backfill_note")
+            else:
+                rec["backfill_ver"] = None
             rec["next_chg"] = old.get("next_chg")
             rec["result"] = old.get("result")
             for _, flag in _HORIZON_RESULTS:
@@ -359,8 +388,9 @@ def record_seed(entries: List[dict], cfg: Optional[Config] = None,
             rec["chg_t5"] = old.get("chg_t5")
             # 回填列一并保留：升级只该换轨道标签，不该让已回填的止损/高低点凭空消失
             # （缺列不会被 _needs_data 发现，只能等下一次版本升级才重算）。
-            for k in ("base_close", "base_entry") + _EXIT_FIELDS:
-                rec[k] = old.get(k)
+            if keep_old_base:
+                for k in ("base_close", "base_entry") + _EXIT_FIELDS:
+                    rec[k] = old.get(k)
             # 同一天只要有一次扫描数据降级，样本就保留 degraded 标记；不因后续
             # 补扫把已经污染的样本“洗白”。
             if old.get("data_quality") == QUALITY_DEGRADED:
@@ -508,9 +538,9 @@ def dedupe_records(cfg: Optional[Config] = None) -> dict:
 
 # ------------------------------------------------------------------ T+1 回填
 
-def _derive_pick_price(day_close: Optional[float],
-                       chg_pct: Optional[float]) -> Optional[float]:
-    """由当日收盘与涨幅回推选票价（= 昨收）。老样本只存了扫描价，没有这一列。"""
+def _derive_prev_close_proxy(day_close: Optional[float],
+                             chg_pct: Optional[float]) -> Optional[float]:
+    """由当日收盘与涨幅回推昨收代理价（不是扫描价）。仅旧样本无现价时兜底。"""
     if not day_close:
         return None
     if chg_pct is None or float(chg_pct) <= -99.9:
@@ -579,33 +609,33 @@ def chase_weak_volume(chg_min: float = 5.5, vr_max: float = 1.2,
                       cfg: Optional[Config] = None) -> dict:
     """「已经接近涨停区（涨幅≥5.5%）但量比还不到 1.2」的交集样本。
 
-    单个条件都不是坑：涨幅 5.5~7.5% 的 19 条挂单口径 17 条赚、量比<1.2 的 5 条 4 条赚；
-    交集目前 2 条 1 胜、均值 -2.0%（骏亚科技 -6% 止损、贤丰控股 +2.1%）。n=2 说明不了
-    什么，所以只在 explain 里提示、不参与评分，等样本够了再决定要不要变成闸。
+    单个条件都不必然差，叠起来才可能变成「高开续涨但资金没跟」；样本很少，
+    所以只在 explain 里提示、不参与评分，等样本够了再决定要不要变成闸。
+    收益口径统一用收盘成交 ``exitc_t3``，不再用昨收代理的 ``exit_t3``。
     """
     cfg = cfg or load_config()
-    rows = [r for r in load_valid_records(cfg) if r.get("exit_t3") is not None
+    rows = [r for r in load_valid_records(cfg) if r.get("exitc_t3") is not None
             and r.get("chg_pct") is not None and r.get("vol_ratio") is not None
             and float(r["chg_pct"]) >= chg_min and float(r["vol_ratio"]) < vr_max]
-    win = sum(1 for r in rows if float(r["exit_t3"]) > 0)
-    avg = sum(float(r["exit_t3"]) for r in rows) / len(rows) if rows else 0.0
+    win = sum(1 for r in rows if float(r["exitc_t3"]) > 0)
+    avg = sum(float(r["exitc_t3"]) for r in rows) / len(rows) if rows else 0.0
     return {"n": len(rows), "win": win, "avg": avg, "chg_min": chg_min, "vr_max": vr_max,
             "codes": [r.get("code") for r in rows]}
 
 
 def format_exit_status(cfg: Optional[Config] = None) -> str:
-    """挂单成交口径一行：止损率/止盈率/平均收益，和「收盘涨没涨」并排看。"""
+    """收盘成交口径一行：记录日收盘买入、止损/止盈挂单，和「收盘涨没涨」并排看。"""
     st = exit_stats(cfg)
     parts = []
-    for key in ("exit_t1", "exit_t3", "exit_t5"):
+    for key in ("exitc_t1", "exitc_t3", "exitc_t5"):
         s = st.get(key) or {}
         if not s.get("n"):
             continue
         parts.append(f"{s['label']} 均 {s['avg']:+.1f}%｜止损 {s['sl_hit']}｜"
                      f"止盈 {s['tp_hit']}｜赚 {s['win']}/{s['n']}")
     if not parts:
-        return "挂单成交口径：暂无可模拟样本（缺 sl_pct 或未回填）"
-    return "挂单成交口径（止损价优先、同根 K 线按先止损）：" + "｜".join(parts)
+        return "收盘成交口径：暂无可模拟样本（缺 sl_pct 或未回填）"
+    return "收盘成交口径（记录日收盘买入；止损价优先、同根 K 线按先止损）：" + "｜".join(parts)
 
 
 def format_pick_verdict(ev: dict, cfg: Optional[Config] = None) -> List[str]:
@@ -666,19 +696,19 @@ def format_pick_verdict(ev: dict, cfg: Optional[Config] = None) -> List[str]:
 
 
 def exit_stats(cfg: Optional[Config] = None) -> dict:
-    """「持有 3 天、止损止盈挂单」的实际成交口径：止损率、止盈率、平均收益。
+    """「持有 3 天、止损止盈挂单」的收盘成交口径：止损率、止盈率、平均收益。
 
-    和 ``horizon_winrates`` 的区别：那边只看收盘涨没涨，这边看挂单能不能兑现——
-    按收盘算「55% 涨了」并不等于赚钱。
+    买入基准固定为记录日收盘（``exitc_t*``），与 ``chg_t*`` 同基准，避免把选股日
+    涨幅当成持仓收益；``exit_t*``（信号价/真实成交价）不再进入本统计。
     """
     cfg = cfg or load_config()
     pool = [r for r in load_valid_records(cfg)
-            if r.get("exit_t3") is not None and r.get("sl_pct") is not None]
+            if r.get("exitc_t3") is not None and r.get("sl_pct") is not None]
     out: Dict[str, dict] = {}
-    for key, label in (("exit_t1", "T+1"), ("exit_t3", "T+3"), ("exit_t5", "T+5")):
+    for key, label in (("exitc_t1", "T+1"), ("exitc_t3", "T+3"), ("exitc_t5", "T+5")):
         vals = [float(r[key]) for r in pool if r.get(key) is not None]
         if not vals:
-            out[key] = {"n": 0, "label": label}
+            out[key] = {"n": 0, "label": label, "basis": "close"}
             continue
         sl_hit = sum(1 for r in pool
                      if r.get(key) is not None and r.get("sl_pct") is not None
@@ -686,12 +716,39 @@ def exit_stats(cfg: Optional[Config] = None) -> dict:
         tp_hit = sum(1 for r in pool
                      if r.get(key) is not None and r.get("tp_pct") is not None
                      and float(r[key]) >= float(r["tp_pct"]) - 0.01)
-        out[key] = {"n": len(vals), "label": label,
+        out[key] = {"n": len(vals), "label": label, "basis": "close",
                     "avg": sum(vals) / len(vals),
                     "win": sum(1 for v in vals if v > 0),
                     "sl_hit": sl_hit, "tp_hit": tp_hit,
                     "rate": sum(1 for v in vals if v > 0) / len(vals)}
     return out
+
+
+def _migrate_entry_basis(recs: List[dict]) -> bool:
+    """v4 一次性口径迁移：归一化选票价来源，并清掉昨收代理的信号价成交字段。
+
+    只改元数据和依赖选票价的低/高/exit 字段；收盘口径 ``*c`` 字段不动。
+    无需重抓 K 线，因此不会把百条历史样本在 review 里重新打一遍网络。
+    """
+    changed = False
+    for r in recs:
+        basis = entry_basis(r)
+        if basis in _SIGNAL_BASES:
+            if r.get("pick_price_basis") != basis:
+                r["pick_price_basis"] = basis
+                changed = True
+        else:
+            if r.get("pick_price_basis") != BASIS_PREV_CLOSE_PROXY:
+                r["pick_price_basis"] = BASIS_PREV_CLOSE_PROXY
+                changed = True
+            for key in _SIGNAL_FIELDS:
+                if r.get(key) is not None:
+                    r[key] = None
+                    changed = True
+        if r.get("backfill_ver") != BACKFILL_VER:
+            r["backfill_ver"] = BACKFILL_VER
+            changed = True
+    return changed
 
 
 def _resolve_backfill_date(r: dict, kl: List[dict]) -> Tuple[Optional[int], Optional[str], bool]:
@@ -741,12 +798,15 @@ def _needs_data(r: dict, today: str) -> bool:
         return False
     if r.get("pick_close") is None:
         return True
+    if r.get("base_close") is None or r.get("base_entry") is None:
+        return True
     if r.get("next_chg") is None or r.get("result") is None:
         return True
     if days >= 2 and r.get("chg_t2") is None:
         return True
     if days >= 3 and (r.get("chg_t3") is None or r.get("result_t3") is None
-                      or (r.get("sl_pct") is not None and r.get("exit_t3") is None)):
+                      or r.get("lowc_t3") is None or r.get("highc_t3") is None
+                      or (r.get("sl_pct") is not None and r.get("exitc_t3") is None)):
         return True
     if days >= 5 and (r.get("chg_t5") is None or r.get("result_t5") is None):
         return True
@@ -777,6 +837,7 @@ def update_results(market: Optional[Market] = None, cfg: Optional[Config] = None
     recs = load_records(cfg)
     if not recs:
         return {"updated": 0, "pending": 0, "total": 0}
+    migrated = _migrate_entry_basis(recs)
     mk = market or Market(cfg)
     win_th = float(cfg.get("followthrough.win_chg_pct", 3.0))
     t3_th = float(cfg.get("followthrough.t3_win_chg_pct", 0.0))
@@ -811,11 +872,11 @@ def update_results(market: Optional[Market] = None, cfg: Optional[Config] = None
             r["backfill_date"] = eff_date
             r["backfill_note"] = f"非交易日顺延至 {eff_date}"
             r["pick_close"] = day_close
-            r["pick_price_basis"] = "rolled"
+            r["pick_price_basis"] = BASIS_ROLLED
             r["chg_day_date"] = eff_date
         else:
             # 记录日之前的一根：用来判断「现在记的 chg_pct 是不是当天的涨幅」。
-            # 不校验就把两天的涨幅拿去回推选票价，pick_close 会离谱到涨 7% 却比收盘低 7%。
+            # 不校验就把两天的涨幅拿去回推昨收，会推出「涨 7% 却比收盘低 7%」的价。
             prev_close = kl[idx - 1].get("close") if idx > 0 else None
             prev_date = kl[idx - 1].get("date") if idx > 0 else None
             chg_day = day_close
@@ -824,23 +885,27 @@ def update_results(market: Optional[Market] = None, cfg: Optional[Config] = None
                             and abs((day_close - prev_close) / prev_close * 100
                                     - float(r["chg_pct"])) <= 0.5)
                 # 涨幅对不上记录日：只在「记录日」和「前一交易日」两者间取对得上的那个。
-                # 早盘扫描的记录日常常在盘前，chg_pct 属于前一交易日；对不上就宁可不推，
-                # 因为它可能还混着当日现价，用它回推只会把基准做错。
+                # 早盘扫描的记录日常常在盘前，chg_pct 属于前一交易日；对不上就宁可不推。
                 if not same_day:
                     ok_prev = (prev_close is not None and prev_date
                                and abs((prev_close - kl[idx - 2].get("close"))
                                        / kl[idx - 2].get("close") * 100
                                        - float(r["chg_pct"])) <= 0.5) if idx > 1 else False
                     chg_day = prev_close if ok_prev else None
-            # 盘中记录的现价（basis=recorded）与旧口径遗留（无 basis）都不能当成交基准：
-            # 前者离收盘可能差几个点，后者来源不明。按对得上的收盘 /(1+涨幅) 重推，
-            # 标 derived 并留下涨幅所属日期，复盘时也分得清哪些是真实成交价。
-            if (r.get("pick_close") is None or r.get("pick_price_basis") != "actual"
-                    or day_close is None or r.get("chg_day_date") is None):
-                pick = _derive_pick_price(chg_day, r.get("chg_pct"))
+            basis = entry_basis(r)
+            if basis in (BASIS_SCAN, BASIS_ACTUAL) and r.get("pick_close") is not None:
+                # 扫描价/真实成交价是信号自己的基准，绝不能用昨收覆盖；否则
+                # 止损/止盈会从昨收起算，白拿选股日当天涨幅（前视偏差）。
+                r["pick_price_basis"] = basis
+                if r.get("chg_day_date") is None:
+                    r["chg_day_date"] = (r.get("date") if chg_day is day_close
+                                         else prev_date)
+            else:
+                # 旧样本没有扫描价，才用昨收代理；标 prev_close_proxy，不参与成交统计。
+                pick = _derive_prev_close_proxy(chg_day, r.get("chg_pct"))
                 if pick:
                     r["pick_close"] = pick
-                    r["pick_price_basis"] = "derived"
+                    r["pick_price_basis"] = BASIS_PREV_CLOSE_PROXY
                     r["chg_day_date"] = (r.get("date") if chg_day is day_close
                                          else prev_date)
         if not r.get("pick_close"):
@@ -850,6 +915,7 @@ def update_results(market: Optional[Market] = None, cfg: Optional[Config] = None
         # 复盘时才不会把两套口径混着比较（``*c`` 后缀 = 收盘口径）。
         move_base = day_close or r["pick_close"]
         base = r["pick_close"]
+        signal_basis = entry_basis(r) in _SIGNAL_BASES
         r["base_close"] = round(float(move_base), 2)
         r["base_entry"] = round(float(base), 2)
         lows, highs = [], []
@@ -861,11 +927,13 @@ def update_results(market: Optional[Market] = None, cfg: Optional[Config] = None
             # 最低/最高只从次日起算：记录日当天的影线早于我们能按选票价成交，
             # 把它算进止损会把「还没买就止损」的假亏损记在账上。
             if off > 0 and k.get("low") is not None:
-                lows.append(float(k["low"]))
                 lows_c.append(float(k["low"]))
+                if signal_basis:
+                    lows.append(float(k["low"]))
             if off > 0 and k.get("high") is not None:
-                highs.append(float(k["high"]))
                 highs_c.append(float(k["high"]))
+                if signal_basis:
+                    highs.append(float(k["high"]))
             if not k.get("close"):
                 continue
             r[field] = round((k["close"] - move_base) / move_base * 100.0, 2)
@@ -877,9 +945,9 @@ def update_results(market: Optional[Market] = None, cfg: Optional[Config] = None
                                  if lows_c else None)
             r[f"highc_t{off}"] = (round((max(highs_c) - move_base) / move_base * 100.0, 2)
                                   if highs_c else None)
-            r[f"exit_t{off}"] = _simulate_exit(
+            r[f"exit_t{off}"] = (_simulate_exit(
                 kl[idx + 1:idx + off + 1], base,
-                r.get("sl_pct"), r.get("tp_pct"))
+                r.get("sl_pct"), r.get("tp_pct")) if signal_basis else None)
             r[f"exitc_t{off}"] = _simulate_exit(
                 kl[idx + 1:idx + off + 1], move_base,
                 r.get("sl_pct"), r.get("tp_pct"))
@@ -896,7 +964,7 @@ def update_results(market: Optional[Market] = None, cfg: Optional[Config] = None
         updated += 1
         if io is not None and (done % step == 0 or done == total):
             io.say(f"  ⏳ 回填 {done}/{total} 条...")
-    if updated:
+    if updated or migrated:
         save_records(recs, cfg)
     pending = sum(1 for r in recs if _needs_data(r, today))
     return {"updated": updated, "pending": pending, "total": len(recs)}

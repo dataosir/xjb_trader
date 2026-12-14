@@ -55,8 +55,8 @@
 | 质量确认 | `shadow_lab_quality`（0–2）`shadow_lab_quality_detail` | `tier`（严格档/强势跟涨档 +1）× `sector_chg`（≥4% +1）；只用于日报/周报展示与样本分层，不进闸；旧样本按 `tier`/`sector_chg` 即时重算，缺失 `sector_chg` 可用 `followthrough --backfill-sector-chg` 从同日 `scan_details` 补 |
 | 因子 | `bias_ma20` `bb_mid/upper/lower` `bb_pct_b` `bb_bandwidth` `vol_ratio` `atr_pct` `turnover` `intraday` … | 阶段 2 归因（布林只观测不落闸） |
 | 回填 | `next_chg`/`result`、`chg_t2`/`chg_t3`/`chg_t5`、`result_t1/t2/t3/t5` | 胜率与三日对照；T+n 统一按收盘 > `t3_win_chg_pct` 判成败 |
-| 回填·双基准 | `low_t*`/`high_t*`/`exit_t*`（选票价口径）、`lowc_t*`/`highc_t*`/`exitc_t*`（收盘口径） | 止损/止盈研究用选票口径；跨模块对账、宽度曲线用收盘口径 |
-| 基准 | `pick_close` `pick_price_basis`（`recorded`/`derived`/`rolled`/`actual`）`chg_day_date` `backfill_date` `backfill_note` `base_close` `base_entry` | 选票价与真实收盘分家；`base_close`/`base_entry` 显式落盘，周末样本顺延到下一交易日并标 `rolled` |
+| 回填·双基准 | `low_t*`/`high_t*`/`exit_t*`（信号价口径，仅 `scan`/`actual`/`rolled`）、`lowc_t*`/`highc_t*`/`exitc_t*`（收盘口径） | 止损/止盈研究默认用收盘口径 `exitc_*`；只有真实信号价/成交价样本才落 `exit_*`，旧昨收代理样本该组为空 |
+| 基准 | `pick_close` `pick_price_basis`（`scan`/`actual`/`rolled`/`prev_close_proxy`；旧值 `recorded`→`scan`、`derived`→`prev_close_proxy`）`chg_day_date` `backfill_date` `backfill_note` `base_close` `base_entry` | 选票价与真实收盘分家；`scan` 记录时现价不被昨收覆盖；`prev_close_proxy` 只作溯源、不参与成交统计；`base_close`/`base_entry` 显式落盘，周末样本顺延到下一交易日并标 `rolled` |
 | 质量 | `data_status`（`valid`/`legacy`）`data_quality`（`ok`/`degraded`）`backfill_ver` | 失效/降级样本排除归因；回填版本幂等 |
 
 字段增删 → **同步本文 + F11 + `record_seed` + selftest**，并在 CHANGELOG 留痕。

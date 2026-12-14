@@ -361,9 +361,9 @@ def markdown(rp: Optional[dict] = None, cfg: Optional[Config] = None) -> str:
 
     ex = rp.get("exit_stats") or {}
     if ex:
-        lines += ["### 按当前止损/止盈持有", "",
+        lines += ["### 按当前止损/止盈持有（记录日收盘买入）", "",
                   "| 周期 | 样本 | 平均收益 | 正收益 | 止损 | 止盈 |", "| --- | --- | --- | --- | --- | --- |"]
-        for key in ("exit_t1", "exit_t3", "exit_t5"):
+        for key in ("exitc_t1", "exitc_t3", "exitc_t5"):
             v = ex.get(key) or {}
             if not v.get("n"):
                 continue

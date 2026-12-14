@@ -66,10 +66,11 @@ def load_history(cfg: Optional[Config] = None) -> dict:
     return data
 
 
-def _archive_day(cfg: Config, feed: dict) -> None:
+def _archive_day(cfg: Config, feed: dict, now=None) -> None:
     day = str(feed.get("date") or "")
     if not day:
         return
+    now = now or utils.now()
     history = load_history(cfg)
     days = history["days"]
     days[day] = {
@@ -79,9 +80,9 @@ def _archive_day(cfg: Config, feed: dict) -> None:
         if key in feed
     }
     retain = max(1, int(cfg.get("alert.report_history_days", 90)))
-    cutoff = (utils.now().date() - timedelta(days=retain)).isoformat()
+    cutoff = (now.date() - timedelta(days=retain)).isoformat()
     history["days"] = {d: v for d, v in days.items() if str(d) >= cutoff}
-    history["updated_at"] = utils.now().strftime("%Y-%m-%d %H:%M:%S")
+    history["updated_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
     utils.write_json(history_path(cfg), history)
 
 
@@ -577,7 +578,7 @@ def update(cfg: Optional[Config] = None, candidates: Optional[List[dict]] = None
         "items": ordered,
     }
     _write_feed(cfg, feed)
-    _archive_day(cfg, feed)
+    _archive_day(cfg, feed, now=now)
     return feed
 
 

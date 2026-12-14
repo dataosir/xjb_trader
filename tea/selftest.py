@@ -3437,7 +3437,9 @@ def check_followthrough(t: Suite, cfg: Config) -> None:
         {"date": "2026-08-09", "code": "600002", "name": "历史已回填",
          "next_chg": 3.5, "result": "win", "chg_t2": 3.8, "result_t2": "win",
          "chg_t3": 4.0, "result_t3": "win", "chg_t5": 4.0, "result_t5": "win",
-         "pick_close": 10.0, "backfill_ver": ft_mod.BACKFILL_VER},
+         "pick_close": 10.0, "base_close": 10.0, "base_entry": 10.0,
+         "lowc_t3": -2.0, "highc_t3": 3.0,
+         "backfill_ver": ft_mod.BACKFILL_VER},
         {"date": utils.today_str(), "code": "600003", "name": "今日待回填",
          "next_chg": None, "result": None},
     ]
@@ -3582,7 +3584,8 @@ def check_followthrough(t: Suite, cfg: Config) -> None:
     t.eq("回填补上记录日真实收盘", rec.get("close"), 10.72)
     t.eq("无 pick_close 时按涨幅回推选票价", rec.get("pick_close"), 10.66)
     t.eq("回推价标注来源与涨幅所属日",
-         (rec.get("pick_price_basis"), rec.get("chg_day_date")), ("derived", d))
+         (rec.get("pick_price_basis"), rec.get("chg_day_date")),
+         ("prev_close_proxy", d))
     t.eq("T+1 以当日收盘为基准", rec.get("next_chg"), 0.56)
     t.ok("T+1 < T+3 < T+5（构造上行K线）",
          rec["next_chg"] < rec["chg_t3"] < rec["chg_t5"],
@@ -4648,7 +4651,7 @@ def check_t3_attribution_and_scheduled_review(t: Suite, c: Config) -> None:
     # 涨幅用 12%：避开磁盘上其它 5.5~7.5% 样本，断言才不受执行顺序影响。
     ft_mod.save_records([
         {"date": "2026-08-05", "code": "600005", "stage": "突破", "chg_pct": 12.2,
-         "vol_ratio": 1.1, "chg_t3": -3.0, "exit_t3": -3.0,
+         "vol_ratio": 1.1, "chg_t3": -3.0, "exitc_t3": -3.0,
          "scoring_dims": [{"name": "板块强度", "score": 0, "max": 2}]},
         {"date": "2026-08-06", "code": "600006", "stage": "突破", "chg_pct": 12.4,
          "vol_ratio": 2.0, "chg_t3": 2.0,
