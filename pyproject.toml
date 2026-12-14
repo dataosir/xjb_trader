@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xjb-trade"
-version = "1.0.0"
+version = "1.0.1"
 description = "TEA / XJB_TRADE — A 股交易准入引擎（道-法-术三层纪律框架）"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.8"
